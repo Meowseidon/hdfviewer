@@ -1,5 +1,7 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+import tkinterdnd2
+from tkinterdnd2 import TkinterDnD
 from hdf_io import HdfManager
 from edit_state import EditState
 from tree_panel import TreePanel
@@ -8,7 +10,7 @@ from table_panel import TablePanel
 
 class App:
     def __init__(self):
-        self.root = tk.Tk()
+        self.root = TkinterDnD.Tk()
         self.root.title("HDF Viewer/Editor")
         self.root.geometry("1200x750")
         self.root.minsize(800, 500)
@@ -25,6 +27,9 @@ class App:
         self.root.bind("<Control-S>", lambda e: self._save_as())
         self.root.bind("<Control-o>", lambda e: self._open_file())
         self.root.bind("<Control-O>", lambda e: self._open_file())
+
+        self.root.drop_target_register(tkinterdnd2.DND_FILES)
+        self.root.dnd_bind("<<Drop>>", self._on_file_drop)
 
     def _build_menu(self):
         menubar = tk.Menu(self.root)
@@ -83,6 +88,15 @@ class App:
     def _on_data_modified(self, ds_path: str):
         self.state.mark_dirty(ds_path)
         self._update_title()
+
+    def _on_file_drop(self, event):
+        raw = event.data
+        paths = self.root.tk.splitlist(raw)
+        for p in paths:
+            p = p.strip("{}").strip()
+            if p:
+                self._open_file(p)
+                break
 
     def _save(self):
         if not self.hdf.is_open:
