@@ -1,0 +1,285 @@
+import tkinter as tk
+from tkinter import ttk
+import tksheet
+import numpy as np
+from typing import Any, Callable
+
+
+class TablePanel(ttk.Frame):
+    def __init__(self, parent, on_data_modified: Callable[[str], None] | None = None):
+        super().__init__(parent)
+        self._on_data_modified = on_data_modified
+        self._hdf = None
+        self._current_ds_path: str | None = None
+        self._current_info: dict | None = None
+        self._dim_indices: list[int] = []
+        self._dim_label_refs: list[tuple[tk.StringVar, int]] = []
+        self._modifications_enabled: bool = False
+        self._dirty: bool = False
+
+        self._build_ui()
+
+    def _build_ui(self):
+        self._info_bar = ttk.Label(self, anchor="w", padding=(6, 2))
+        self._info_bar.pack(fill="x")
+
+        self._dims_frame = ttk.Frame(self)
+        self._dims_frame.pack(fill="x", padx=4, pady=(0, 4))
+
+        self._sheet = tksheet.Sheet(
+            self,
+            data=[],
+            show_row_index=True,
+            show_header=True,
+            header_height="3",
+            default_column_width=100,
+            align="center",
+            theme="light_blue",
+        )
+        self._sheet.enable_bindings("all")
+        self._sheet.extra_bindings("modified", self._on_sheet_modified)
+        self._sheet.extra_bindings("<<Paste>>", self._on_sheet_paste)
+        self._sheet.pack(fill="both", expand=True)
+
+        self._status_bar = ttk.Label(self, anchor="w", padding=(6, 2))
+        self._status_bar.pack(fill="x")
+
+    def load_hdf(self, hdf_manager):
+        self._hdf = hdf_manager
+        self.clear()
+
+    def clear(self):
+        self._sync_to_cache()
+        self._sheet.set_sheet_data([])
+        self._current_ds_path = None
+        self._current_info = None
+        self._dim_indices = []
+        self._dirty = False
+        self._modifications_enabled = False
+        self._clear_dim_controls()
+        self._info_bar.config(text="")
+        self._status_bar.config(text="")
+
+    def show_dataset(self, ds_path: str):
+        if self._hdf is None or not self._hdf.is_open:
+            return
+
+        self._sync_to_cache()
+
+        self._current_ds_path = ds_path
+        info = self._hdf.get_dataset_info(ds_path)
+        self._current_info = info
+        ndim = info["ndim"]
+        shape = info["shape"]
+
+        if ndim <= 2:
+            self._dim_indices = []
+            self._clear_dim_controls()
+            data = self._hdf.extract_2d_slice(ds_path, ())
+            self._display_data(data, info)
+        else:
+            self._dim_indices = [0] * (ndim - 2)
+            self._build_dim_controls(shape)
+            data = self._hdf.extract_2d_slice(ds_path, tuple(self._dim_indices))
+            self._display_data(data, info)
+
+        self._dirty = False
+        self._modifications_enabled = True
+        self._update_status()
+
+    def _display_data(self, data: np.ndarray, info: dict):
+        self._sheet.set_sheet_data([])
+        if data.ndim == 0:
+            self._sheet.set_sheet_data([[str(data.item())]])
+        elif data.ndim == 1:
+            if self._is_str_dtype(data.dtype):
+                rows = [[self._fmt(v)] for v in data]
+            else:
+                rows = [[v] for v in data]
+            self._sheet.set_sheet_data(rows)
+        elif data.ndim >= 2:
+            if self._is_str_dtype(data.dtype):
+                rows = [[self._fmt(v) for v in row] for row in data]
+            else:
+                rows = data.tolist()
+            self._sheet.set_sheet_data(rows)
+
+        shape_str = "×".join(str(s) for s in info["shape"])
+        self._info_bar.config(
+            text=f" {info['path']}   shape: ({shape_str})   dtype: {info['dtype']}"
+        )
+
+    def _is_str_dtype(self, dtype) -> bool:
+        return np.issubdtype(dtype, np.str_) or np.issubdtype(dtype, np.bytes_)
+
+    @staticmethod
+    def _fmt(v):
+        if isinstance(v, bytes):
+            return v.decode("utf-8", errors="replace")
+        return str(v)
+
+    def _clear_dim_controls(self):
+        for child in self._dims_frame.winfo_children():
+            child.destroy()
+        self._dim_label_refs = []
+
+    def _build_dim_controls(self, shape: tuple):
+        self._clear_dim_controls()
+
+        ndim = len(shape)
+        for dim_idx in range(2, ndim):
+            dim_size = shape[dim_idx]
+
+            sub = ttk.Frame(self._dims_frame)
+            sub.pack(side="left", padx=6)
+
+            ttk.Label(sub, text=f"Dim {dim_idx} (size {dim_size}):").pack(side="left")
+
+            btn_prev = ttk.Button(sub, text="◀", width=3,
+                                  command=lambda d=dim_idx: self._dim_step(d, -1))
+            btn_prev.pack(side="left", padx=1)
+
+            sv = tk.StringVar(value=str(self._dim_indices[dim_idx - 2]))
+            lbl = ttk.Label(sub, textvariable=sv, width=5, anchor="center",
+                            font=("TkDefaultFont", 10, "bold"))
+            lbl.pack(side="left", padx=2)
+
+            btn_next = ttk.Button(sub, text="▶", width=3,
+                                  command=lambda d=dim_idx: self._dim_step(d, 1))
+            btn_next.pack(side="left", padx=1)
+
+            self._dim_label_refs.append((sv, dim_idx))
+
+    def _dim_step(self, dim_idx: int, delta: int):
+        if not self._current_info:
+            return
+        arr_idx = dim_idx - 2
+        max_val = self._current_info["shape"][dim_idx] - 1
+        new_val = self._dim_indices[arr_idx] + delta
+        if new_val < 0 or new_val > max_val:
+            return
+        self._dim_indices[arr_idx] = new_val
+        self._refresh_dim_labels()
+        self._reload_current_slice()
+
+    def _refresh_dim_labels(self):
+        for sv, dim_idx in self._dim_label_refs:
+            arr_idx = dim_idx - 2
+            sv.set(str(self._dim_indices[arr_idx]))
+
+    def _reload_current_slice(self):
+        if not self._current_ds_path or not self._current_info:
+            return
+        self._sync_to_cache()
+        self._modifications_enabled = False
+        try:
+            data = self._hdf.extract_2d_slice(
+                self._current_ds_path, tuple(self._dim_indices)
+            )
+            self._display_data(data, self._current_info)
+        finally:
+            self._modifications_enabled = True
+
+    def _on_sheet_modified(self, event=None):
+        if not self._modifications_enabled:
+            return
+        self._dirty = True
+        self._update_status()
+        if self._on_data_modified and self._current_ds_path:
+            self._on_data_modified(self._current_ds_path)
+
+    def _on_sheet_paste(self, event=None):
+        if not self._modifications_enabled:
+            return
+        self._dirty = True
+        self._update_status()
+        if self._on_data_modified and self._current_ds_path:
+            self._on_data_modified(self._current_ds_path)
+
+    def sync_to_cache(self):
+        self._sync_to_cache()
+
+    def _sync_to_cache(self):
+        if not self._current_ds_path or not self._hdf or not self._dirty:
+            return
+        if not self._hdf.is_open:
+            return
+        sheet_data = self._sheet.get_sheet_data()
+        if not sheet_data:
+            return
+
+        info = self._current_info
+        ndim = info["ndim"]
+        shape = info["shape"]
+        full_data = self._hdf.read_data(info["path"])
+
+        if ndim <= 2:
+            self._paste_2d_into(full_data, sheet_data, shape)
+        else:
+            idx = [slice(None), slice(None)]
+            for d in range(2, ndim):
+                idx.append(self._dim_indices[d - 2])
+            slice_view = full_data[tuple(idx)]
+            self._paste_2d_into(slice_view, sheet_data, slice_view.shape)
+
+        self._dirty = False
+
+    def _paste_2d_into(self, target: np.ndarray, sheet_rows: list, target_shape: tuple):
+        if target.ndim >= 2:
+            nrows = min(len(sheet_rows), target_shape[0])
+            for r in range(nrows):
+                row = sheet_rows[r]
+                ncols = min(len(row), target_shape[1])
+                for c in range(ncols):
+                    val = self._to_native(row[c], target.dtype)
+                    target[r, c] = val
+        elif target.ndim == 1:
+            n = min(len(sheet_rows), target_shape[0])
+            for r in range(n):
+                row = sheet_rows[r]
+                val = self._to_native(row[0] if row else 0, target.dtype)
+                target[r] = val
+
+    def _to_native(self, val, dtype):
+        if np.issubdtype(dtype, np.bytes_):
+            if isinstance(val, bytes):
+                return val
+            return str(val).encode("utf-8", errors="replace")
+        if np.issubdtype(dtype, np.str_):
+            return str(val)
+        if isinstance(val, str):
+            try:
+                return float(val) if np.issubdtype(dtype, np.floating) else int(val)
+            except ValueError:
+                return 0
+        if val is None:
+            return 0
+        try:
+            f = float(val)
+            if np.isnan(f) or np.isinf(f):
+                return 0
+            return f
+        except (ValueError, TypeError):
+            return 0
+
+    def _update_status(self):
+        if not self._current_info:
+            return
+        info = self._current_info
+        shape = info["shape"]
+        status = f"  shape: {shape}"
+        if self._dim_indices:
+            status += f"  |  slice: {self._dim_indices}"
+        if self._dirty:
+            status += "  [modified]"
+            self._status_bar.config(text=status, foreground="red")
+        else:
+            self._status_bar.config(text=status, foreground="")
+
+    @property
+    def is_dirty(self) -> bool:
+        return self._dirty
+
+    @property
+    def current_dataset(self) -> str | None:
+        return self._current_ds_path
