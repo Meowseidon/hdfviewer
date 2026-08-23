@@ -1,3 +1,17 @@
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+
+.venv/
+venv/
+
+.ruff_cache/
+.pytest_cache/
+
+build/
+dist/
+
+# HDF files are local working data, not source files.
+*.HDF
+*.hdf
+*.h5
+*.hdf5
