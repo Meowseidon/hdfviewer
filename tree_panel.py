@@ -1,4 +1,3 @@
-import tkinter as tk
 from tkinter import ttk
 
 
@@ -36,19 +35,19 @@ class TreePanel(ttk.Frame):
         for child in children:
             if child["type"] == "group":
                 node_id = self.tree.insert(
-                    parent_iid or "", "end",
+                    parent_iid or "",
+                    "end",
                     text=f"  {child['name']}",
-                    image="", open=False,
-                    tags=(child["path"], "group")
+                    image="",
+                    open=False,
+                    tags=(child["path"], "group"),
                 )
                 self.tree.insert(node_id, "end", text="")  # dummy child for expand arrow
             else:
                 shape_str = self._format_shape(child["shape"])
                 label = f"  {child['name']}  [{shape_str}]"
                 self.tree.insert(
-                    parent_iid or "", "end",
-                    text=label,
-                    tags=(child["path"], "dataset")
+                    parent_iid or "", "end", text=label, tags=(child["path"], "dataset")
                 )
         self._loaded_groups.add(parent_path)
 

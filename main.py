@@ -18,10 +18,10 @@ if importlib.util.find_spec("tkinter") is None:
     print("Reinstall Python with Tcl/Tk support enabled.")
     sys.exit(1)
 
-from app import App
-
 
 def main():
+    from app import App
+
     app = App()
 
     # If an HDF file is dropped onto the script, open it

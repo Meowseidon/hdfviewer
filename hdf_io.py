@@ -1,7 +1,8 @@
 import shutil
+from typing import Any
+
 import h5py
 import numpy as np
-from typing import Any
 
 
 class HdfManager:
@@ -48,14 +49,16 @@ class HdfManager:
             if isinstance(obj, h5py.Group):
                 items.append({"name": name, "path": full_path, "type": "group"})
             elif isinstance(obj, h5py.Dataset):
-                items.append({
-                    "name": name,
-                    "path": full_path,
-                    "type": "dataset",
-                    "shape": obj.shape,
-                    "dtype": str(obj.dtype),
-                    "ndim": obj.ndim,
-                })
+                items.append(
+                    {
+                        "name": name,
+                        "path": full_path,
+                        "type": "dataset",
+                        "shape": obj.shape,
+                        "dtype": str(obj.dtype),
+                        "ndim": obj.ndim,
+                    }
+                )
         items.sort(key=lambda x: (x["type"] != "group", x["name"].lower()))
         return items
 
@@ -98,8 +101,7 @@ class HdfManager:
             data[row, col] = value
         self._dirty.add(ds_path)
 
-    def write_region(self, ds_path: str, row_start: int, col_start: int,
-                     values: list[list[Any]]):
+    def write_region(self, ds_path: str, row_start: int, col_start: int, values: list[list[Any]]):
         data = self.read_data(ds_path)
         for r, row in enumerate(values):
             for c, val in enumerate(row):

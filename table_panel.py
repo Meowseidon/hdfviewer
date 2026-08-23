@@ -1,8 +1,9 @@
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import ttk
-import tksheet
+
 import numpy as np
-from typing import Any, Callable
+import tksheet
 
 
 class TablePanel(ttk.Frame):
@@ -135,17 +136,20 @@ class TablePanel(ttk.Frame):
 
             ttk.Label(sub, text=f"Dim {dim_idx} (size {dim_size}):").pack(side="left")
 
-            btn_prev = ttk.Button(sub, text="◀", width=3,
-                                  command=lambda d=dim_idx: self._dim_step(d, -1))
+            btn_prev = ttk.Button(
+                sub, text="◀", width=3, command=lambda d=dim_idx: self._dim_step(d, -1)
+            )
             btn_prev.pack(side="left", padx=1)
 
             sv = tk.StringVar(value=str(self._dim_indices[dim_idx - 2]))
-            lbl = ttk.Label(sub, textvariable=sv, width=5, anchor="center",
-                            font=("TkDefaultFont", 10, "bold"))
+            lbl = ttk.Label(
+                sub, textvariable=sv, width=5, anchor="center", font=("TkDefaultFont", 10, "bold")
+            )
             lbl.pack(side="left", padx=2)
 
-            btn_next = ttk.Button(sub, text="▶", width=3,
-                                  command=lambda d=dim_idx: self._dim_step(d, 1))
+            btn_next = ttk.Button(
+                sub, text="▶", width=3, command=lambda d=dim_idx: self._dim_step(d, 1)
+            )
             btn_next.pack(side="left", padx=1)
 
             self._dim_label_refs.append((sv, dim_idx))
@@ -173,9 +177,7 @@ class TablePanel(ttk.Frame):
         self._sync_to_cache()
         self._modifications_enabled = False
         try:
-            data = self._hdf.extract_2d_slice(
-                self._current_ds_path, tuple(self._dim_indices)
-            )
+            data = self._hdf.extract_2d_slice(self._current_ds_path, tuple(self._dim_indices))
             self._display_data(data, self._current_info)
         finally:
             self._modifications_enabled = True

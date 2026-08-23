@@ -1,11 +1,13 @@
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import filedialog, messagebox, ttk
+
 import tkinterdnd2
 from tkinterdnd2 import TkinterDnD
-from hdf_io import HdfManager
+
 from edit_state import EditState
-from tree_panel import TreePanel
+from hdf_io import HdfManager
 from table_panel import TablePanel
+from tree_panel import TreePanel
 
 
 class App:
@@ -67,7 +69,7 @@ class App:
         if filepath is None:
             filepath = filedialog.askopenfilename(
                 title="Open HDF File",
-                filetypes=[("HDF5 files", "*.hdf *.h5 *.hdf5"), ("All files", "*.*")]
+                filetypes=[("HDF5 files", "*.hdf *.h5 *.hdf5"), ("All files", "*.*")],
             )
         if not filepath:
             return
@@ -120,7 +122,7 @@ class App:
         filepath = filedialog.asksaveasfilename(
             title="Save HDF As",
             defaultextension=".hdf",
-            filetypes=[("HDF5 files", "*.hdf *.h5 *.hdf5"), ("All files", "*.*")]
+            filetypes=[("HDF5 files", "*.hdf *.h5 *.hdf5"), ("All files", "*.*")],
         )
         if not filepath:
             return
@@ -147,7 +149,7 @@ class App:
         result = messagebox.askyesnocancel(
             "Unsaved Changes",
             f"'{self.state.file_basename}' has unsaved changes.\n"
-            "Do you want to save before closing?"
+            "Do you want to save before closing?",
         )
         if result is None:
             return "cancel"
