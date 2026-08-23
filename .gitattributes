@@ -5,6 +5,7 @@
 *.md text eol=lf
 *.py text eol=lf
 *.spec text eol=lf
+*.toml text eol=lf
 requirements*.txt text eol=lf
 *.bat text eol=crlf
 

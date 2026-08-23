@@ -128,11 +128,11 @@ class HdfManager:
     def save(self, target_path: str | None = None, datasets: set[str] | None = None):
         self._ensure()
         to_save = set(datasets) if datasets is not None else set(self._dirty)
-        if not to_save:
-            return
-
         if target_path and target_path != self._path:
             self._save_as_new(target_path, to_save)
+            return
+
+        if not to_save:
             return
 
         for ds_path in to_save:

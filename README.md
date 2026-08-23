@@ -25,3 +25,11 @@ pyinstaller main.spec
 ```
 
 生成文件位于 `dist/`，不会纳入 Git。
+
+## 检查
+
+```powershell
+ruff check .
+ruff format --check .
+python -m unittest discover -s tests -v
+```
