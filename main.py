@@ -1,30 +1,21 @@
 """HDF Viewer/Editor - Entry point."""
 
-import sys
+import importlib.util
 import os
+import sys
 
 # Ensure dependencies are available
-missing = []
-try:
-    import h5py  # noqa: F401
-except ImportError:
-    missing.append("h5py")
-try:
-    import tksheet  # noqa: F401
-except ImportError:
-    missing.append("tksheet")
-try:
-    import numpy  # noqa: F401
-except ImportError:
-    missing.append("numpy")
-try:
-    import tkinter  # noqa: F401
-except ImportError:
-    missing.append("tkinter")
+required_packages = ("h5py", "numpy", "tksheet", "tkinterdnd2")
+missing = [name for name in required_packages if importlib.util.find_spec(name) is None]
 
 if missing:
     print(f"Missing dependencies: {', '.join(missing)}")
-    print("Install with: pip install " + " ".join(missing))
+    print("Install with: python -m pip install -r requirements.txt")
+    sys.exit(1)
+
+if importlib.util.find_spec("tkinter") is None:
+    print("Missing dependency: tkinter")
+    print("Reinstall Python with Tcl/Tk support enabled.")
     sys.exit(1)
 
 from app import App
