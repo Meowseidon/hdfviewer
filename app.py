@@ -557,6 +557,30 @@ class App:
         if self._search_active is None and self._statistics_active is None:
             self.table_panel.set_editing_blocked(False)
 
+    def _cancel_background_tasks(self):
+        """Invalidate running work without waiting on the Tk event loop."""
+        self._search_generation += 1
+        self._statistics_generation += 1
+
+        for job in (self._search_active, self._search_pending, self._statistics_active):
+            if job is not None:
+                job.cancel_event.set()
+
+        # The workers are daemon threads and may still be unwinding. Detach
+        # their UI state immediately; generation checks discard late events.
+        self._search_active = None
+        self._search_pending = None
+        self._search_thread = None
+        self._statistics_active = None
+        self._statistics_thread = None
+
+        if self._background_poll_id is not None:
+            try:
+                self.root.after_cancel(self._background_poll_id)
+            except tk.TclError:
+                pass
+            self._background_poll_id = None
+
     def _save(self):
         if not self.hdf.is_open:
             return
@@ -598,8 +622,10 @@ class App:
             return
         self._closing = True
         self._cancel_background_tasks()
-        self.hdf.close()
-        self.root.destroy()
+        try:
+            self.hdf.close()
+        finally:
+            self.root.destroy()
 
     def _check_dirty_before_action(self) -> str:
         self.table_panel.sync_to_cache()
