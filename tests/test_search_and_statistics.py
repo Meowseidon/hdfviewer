@@ -2,18 +2,28 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import h5py
 import numpy as np
 
-from dataset_statistics import compute_statistics, current_page
+from dataset_statistics import (
+    STATISTICS_BLOCK_ELEMENTS,
+    StatisticsCancelled,
+    compute_statistics,
+    current_page,
+)
 from search import (
     DATA_SEARCH,
     MAX_SEARCH_RESULTS,
+    SEARCH_BLOCK_BYTES,
     SEARCH_BLOCK_ELEMENTS,
     STRING_BLOCK_ELEMENTS,
+    STRING_CELL_BLOCK_ELEMENTS,
     STRING_SEARCH,
     DatasetMeta,
+    block_elements_for_dtype,
+    iter_block_slices,
     iter_name_matches,
     scan_datasets,
 )
@@ -239,6 +249,54 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(summary.total_matches, 1)
         self.assertEqual(results[0].index, (0, STRING_BLOCK_ELEMENTS - 1))
 
+    def test_search_block_budget_limits_large_fixed_width_selectors(self):
+        dtype = np.dtype("S4096")
+        max_elements = block_elements_for_dtype(dtype, SEARCH_BLOCK_ELEMENTS)
+        self.assertEqual(max_elements, SEARCH_BLOCK_BYTES // dtype.itemsize)
+        self.assertLess(max_elements, SEARCH_BLOCK_ELEMENTS)
+        selectors = list(iter_block_slices((SEARCH_BLOCK_ELEMENTS,), max_elements))
+        self.assertEqual(selectors[0][0].stop, max_elements)
+        self.assertEqual(
+            block_elements_for_dtype(np.dtype("int64"), SEARCH_BLOCK_ELEMENTS),
+            SEARCH_BLOCK_ELEMENTS,
+        )
+        self.assertEqual(
+            block_elements_for_dtype(np.dtype("O"), STRING_BLOCK_ELEMENTS),
+            STRING_CELL_BLOCK_ELEMENTS,
+        )
+
+    def test_scanners_use_the_dtype_budget_for_fixed_width_blocks(self):
+        dtype = np.dtype("S4096")
+        expected_block = SEARCH_BLOCK_BYTES // dtype.itemsize
+
+        for mode, data in (
+            (DATA_SEARCH, np.zeros(2 * expected_block, dtype=dtype)),
+            (STRING_SEARCH, np.zeros((1, 2 * expected_block), dtype=dtype)),
+        ):
+            selectors = []
+
+            def read_source(source, selector):
+                selectors.append(selector)
+                return source[selector]
+
+            metadata = (DatasetMeta("large", data.shape, dtype, data.size),)
+            with patch("search._read_source", side_effect=read_source):
+                summary = scan_datasets(
+                    "unused.h5",
+                    metadata,
+                    "not-present",
+                    mode,
+                    dirty_data={"large": data},
+                )
+
+            self.assertFalse(summary.errors)
+            self.assertEqual(summary.processed_elements, data.size)
+            self.assertEqual(len(selectors), 2)
+            if mode == DATA_SEARCH:
+                self.assertEqual(selectors[0][0].stop, expected_block)
+            else:
+                self.assertEqual(selectors[0][1].stop, expected_block)
+
 
 class StatisticsTests(unittest.TestCase):
     def test_statistics_preserve_numpy_comparison_semantics(self):
@@ -259,9 +317,30 @@ class StatisticsTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             compute_statistics(np.array([1 + 2j]))
 
+    def test_statistics_cancellation_is_checked_between_blocks(self):
+        class CancelAfterFirstBlock:
+            def __init__(self):
+                self.checks = 0
+
+            def is_set(self):
+                self.checks += 1
+                return self.checks >= 3
+
+        cancel_event = CancelAfterFirstBlock()
+        data = np.ones(STATISTICS_BLOCK_ELEMENTS * 2, dtype=np.int64)
+        with self.assertRaises(StatisticsCancelled):
+            compute_statistics(data, cancel_event=cancel_event)
+        self.assertGreaterEqual(cancel_event.checks, 3)
+
     def test_current_page_and_full_index_mapping(self):
         data_3d = np.arange(2 * 3 * 4).reshape(2, 3, 4)
-        np.testing.assert_array_equal(current_page(data_3d, [2]), data_3d[:, :, 2])
+        page = current_page(data_3d, [2])
+        np.testing.assert_array_equal(page, data_3d[:, :, 2])
+        self.assertFalse(page.flags.c_contiguous)
+        self.assertEqual(
+            compute_statistics(page),
+            {"Total": 6, "Zero": 0, "Non-zero": 6, "Negative": 0, "Non-negative": 6},
+        )
         data_4d = np.arange(2 * 3 * 4 * 5).reshape(2, 3, 4, 5)
         np.testing.assert_array_equal(current_page(data_4d, [3, 4]), data_4d[:, :, 3, 4])
         location = map_full_index_to_table((3, 7, 19))

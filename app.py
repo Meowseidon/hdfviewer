@@ -7,7 +7,7 @@ from tkinter import filedialog, messagebox, ttk
 import tkinterdnd2
 from tkinterdnd2 import TkinterDnD
 
-from dataset_statistics import compute_statistics, validate_statistics_dtype
+from dataset_statistics import StatisticsCancelled, compute_statistics, validate_statistics_dtype
 from edit_state import EditState
 from find_window import FindWindow
 from hdf_io import HdfManager
@@ -75,6 +75,7 @@ class App:
         self._statistics_generation = 0
         self._statistics_active: _StatisticsJob | None = None
         self._statistics_thread: threading.Thread | None = None
+        self._background_editing_blocked = False
         self._background_poll_id = None
         self._build_menu()
         self._build_main_area()
@@ -302,7 +303,7 @@ class App:
             return
 
         self._search_active = job
-        self.table_panel.set_editing_blocked(True)
+        self._set_background_editing_blocked(True)
         self._update_statistics_menu_state()
         self._search_thread = threading.Thread(
             target=self._run_search_worker,
@@ -409,8 +410,7 @@ class App:
             and pending.file_generation == self._file_generation
         ):
             self._begin_search_job(pending)
-        else:
-            self._release_editing_after_background_task()
+        self._release_editing_after_background_task()
         self._update_statistics_menu_state()
 
     def _cancel_find_search(self):
@@ -477,7 +477,7 @@ class App:
             cancel_event=threading.Event(),
         )
         self._statistics_active = job
-        self.table_panel.set_editing_blocked(True)
+        self._set_background_editing_blocked(True)
         window.show_running(dataset_path, scope, page_indices)
         self._statistics_thread = threading.Thread(
             target=self._run_statistics_worker,
@@ -491,7 +491,9 @@ class App:
 
     def _run_statistics_worker(self, job: _StatisticsJob):
         try:
-            values = compute_statistics(job.data)
+            values = compute_statistics(job.data, cancel_event=job.cancel_event)
+        except StatisticsCancelled:
+            self._statistics_queue.put(("cancelled", job.generation))
         except Exception as exc:
             self._statistics_queue.put(("error", job.generation, str(exc)))
         else:
@@ -517,8 +519,10 @@ class App:
                     job.page_indices,
                     event[2],
                 )
-            else:
+            elif kind == "error":
                 self._statistics_window.show_error(f"Cannot calculate statistics: {event[2]}")
+            elif kind == "cancelled":
+                self._statistics_window.show_error("Statistics cancelled.")
         elif self._statistics_window is not None:
             self._statistics_window.show_stale()
         self._release_editing_after_background_task()
@@ -554,8 +558,15 @@ class App:
             self._ensure_background_poll()
 
     def _release_editing_after_background_task(self):
-        if self._search_active is None and self._statistics_active is None:
-            self.table_panel.set_editing_blocked(False)
+        if not self._has_background_task():
+            self._set_background_editing_blocked(False)
+
+    def _set_background_editing_blocked(self, blocked: bool):
+        blocked = bool(blocked)
+        if getattr(self, "_background_editing_blocked", None) == blocked:
+            return
+        self._background_editing_blocked = blocked
+        self.table_panel.set_editing_blocked(blocked)
 
     def _cancel_background_tasks(self):
         """Invalidate running work without waiting on the Tk event loop."""
@@ -573,6 +584,8 @@ class App:
         self._search_thread = None
         self._statistics_active = None
         self._statistics_thread = None
+
+        self._release_editing_after_background_task()
 
         if self._background_poll_id is not None:
             try:

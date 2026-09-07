@@ -20,6 +20,8 @@ DATA_SEARCH = "data"
 MAX_SEARCH_RESULTS = 5000
 SEARCH_BLOCK_ELEMENTS = 65536
 STRING_BLOCK_ELEMENTS = 65536
+SEARCH_BLOCK_BYTES = 4 * 1024 * 1024
+STRING_CELL_BLOCK_ELEMENTS = 1024
 RESULT_BATCH_SIZE = 100
 
 
@@ -196,6 +198,22 @@ def iter_block_slices(
         )
 
 
+def block_elements_for_dtype(dtype: Any, max_elements: int) -> int:
+    """Return a bounded element count for one content-search block.
+
+    Fixed-width values are limited by their raw NumPy item size. Object-like
+    strings use a cell limit because ``dtype.itemsize`` only describes the
+    object reference, not the variable-length payload.
+    """
+    if max_elements < 1:
+        raise ValueError("max_elements must be positive")
+    normalized = np.dtype(dtype)
+    if normalized.hasobject:
+        return min(max_elements, STRING_CELL_BLOCK_ELEMENTS)
+    itemsize = max(1, int(normalized.itemsize))
+    return min(max_elements, max(1, SEARCH_BLOCK_BYTES // itemsize))
+
+
 def _selector_size(selector: tuple[slice, ...], shape: tuple[int, ...]) -> int:
     if not selector:
         return 1
@@ -283,7 +301,8 @@ def _scan_full_dataset(
     record_error: Callable[[str, Exception], None],
 ) -> tuple[int, bool]:
     lowered_query = query.casefold()
-    for selector in iter_block_slices(metadata.shape):
+    max_elements = block_elements_for_dtype(metadata.dtype, SEARCH_BLOCK_ELEMENTS)
+    for selector in iter_block_slices(metadata.shape, max_elements):
         if cancel_event.is_set():
             return processed, True
         expected = _selector_size(selector, metadata.shape)
@@ -356,11 +375,12 @@ def _scan_string_dataset(
     carry_spans: list[tuple[int, int, int]] = []
     character_offset = 0
     length = metadata.shape[1]
+    max_elements = block_elements_for_dtype(metadata.dtype, STRING_BLOCK_ELEMENTS)
 
-    for start in range(0, length, STRING_BLOCK_ELEMENTS):
+    for start in range(0, length, max_elements):
         if cancel_event.is_set():
             return processed, True
-        stop = min(length, start + STRING_BLOCK_ELEMENTS)
+        stop = min(length, start + max_elements)
         count = stop - start
         selector = (slice(0, 1), slice(start, stop))
         try:

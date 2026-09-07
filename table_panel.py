@@ -6,6 +6,16 @@ from tkinter import ttk
 import numpy as np
 import tksheet
 
+EDITING_BLOCK_BINDINGS = (
+    "edit_cell",
+    "edit_header",
+    "edit_index",
+    "cut",
+    "paste",
+    "delete",
+    "undo",
+)
+
 
 @dataclass(frozen=True)
 class TableLocation:
@@ -220,10 +230,14 @@ class TablePanel(ttk.Frame):
             self._on_data_modified(self._current_ds_path)
 
     def set_editing_blocked(self, blocked: bool):
+        blocked = bool(blocked)
+        if blocked == self._editing_blocked:
+            self._modifications_enabled = bool(self._current_ds_path) and not blocked
+            return
         self._editing_blocked = blocked
         if blocked:
             self._modifications_enabled = False
-            self._sheet.disable_bindings("edit")
+            self._sheet.disable_bindings(*EDITING_BLOCK_BINDINGS)
         else:
             self._sheet.enable_bindings("all")
         self._modifications_enabled = bool(self._current_ds_path) and not blocked
