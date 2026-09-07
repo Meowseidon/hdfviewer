@@ -1,6 +1,7 @@
 # HDF Viewer
 
 一个用于浏览和编辑 HDF5 数据集的轻量 Windows 桌面工具，支持文件拖放、二维表格编辑和多维数据切片。
+提供统一的 Find 窗口，支持名称、1×N 字符串和全量数据搜索；搜索结果可跳转到多维数据位置，并支持 Current Page / Entire Dataset 统计。
 
 ## 运行
 

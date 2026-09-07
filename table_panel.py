@@ -1,9 +1,26 @@
 import tkinter as tk
 from collections.abc import Callable
+from dataclasses import dataclass
 from tkinter import ttk
 
 import numpy as np
 import tksheet
+
+
+@dataclass(frozen=True)
+class TableLocation:
+    row: int | None
+    column: int | None
+    page_indices: tuple[int, ...]
+
+
+def map_full_index_to_table(full_index: tuple[int, ...]) -> TableLocation:
+    index = tuple(int(value) for value in full_index)
+    if len(index) >= 2:
+        return TableLocation(index[0], index[1], index[2:])
+    if len(index) == 1:
+        return TableLocation(index[0], 0, ())
+    return TableLocation(None, None, ())
 
 
 class TablePanel(ttk.Frame):
@@ -16,6 +33,7 @@ class TablePanel(ttk.Frame):
         self._dim_indices: list[int] = []
         self._dim_label_refs: list[tuple[tk.StringVar, int]] = []
         self._modifications_enabled: bool = False
+        self._editing_blocked: bool = False
         self._dirty: bool = False
 
         self._build_ui()
@@ -50,13 +68,15 @@ class TablePanel(ttk.Frame):
         self.clear()
 
     def clear(self):
-        self._sync_to_cache()
+        self.sync_to_cache()
+        self._modifications_enabled = False
         self._sheet.set_sheet_data([])
         self._current_ds_path = None
         self._current_info = None
         self._dim_indices = []
         self._dirty = False
-        self._modifications_enabled = False
+        self._editing_blocked = False
+        self._sheet.enable_bindings("all")
         self._clear_dim_controls()
         self._info_bar.config(text="")
         self._status_bar.config(text="")
@@ -65,7 +85,8 @@ class TablePanel(ttk.Frame):
         if self._hdf is None or not self._hdf.is_open:
             return
 
-        self._sync_to_cache()
+        self.sync_to_cache()
+        self._modifications_enabled = False
 
         self._current_ds_path = ds_path
         info = self._hdf.get_dataset_info(ds_path)
@@ -85,7 +106,7 @@ class TablePanel(ttk.Frame):
             self._display_data(data, info)
 
         self._dirty = False
-        self._modifications_enabled = True
+        self._modifications_enabled = not self._editing_blocked
         self._update_status()
 
     def _display_data(self, data: np.ndarray, info: dict):
@@ -174,13 +195,13 @@ class TablePanel(ttk.Frame):
     def _reload_current_slice(self):
         if not self._current_ds_path or not self._current_info:
             return
-        self._sync_to_cache()
+        self.sync_to_cache()
         self._modifications_enabled = False
         try:
             data = self._hdf.extract_2d_slice(self._current_ds_path, tuple(self._dim_indices))
             self._display_data(data, self._current_info)
         finally:
-            self._modifications_enabled = True
+            self._modifications_enabled = not self._editing_blocked
 
     def _on_sheet_modified(self, event=None):
         if not self._modifications_enabled:
@@ -198,8 +219,45 @@ class TablePanel(ttk.Frame):
         if self._on_data_modified and self._current_ds_path:
             self._on_data_modified(self._current_ds_path)
 
+    def set_editing_blocked(self, blocked: bool):
+        self._editing_blocked = blocked
+        if blocked:
+            self._modifications_enabled = False
+            self._sheet.disable_bindings("edit")
+        else:
+            self._sheet.enable_bindings("all")
+        self._modifications_enabled = bool(self._current_ds_path) and not blocked
+
     def sync_to_cache(self):
+        self._sheet.close_text_editor(set_data=True)
         self._sync_to_cache()
+
+    def navigate_to_index(self, ds_path: str, full_index: tuple[int, ...]) -> bool:
+        if self._hdf is None or not self._hdf.is_open:
+            return False
+        normalized_path = ds_path.strip("/")
+        if self._current_ds_path != normalized_path:
+            self.show_dataset(normalized_path)
+        if self._current_ds_path != normalized_path or self._current_info is None:
+            return False
+
+        index = tuple(int(value) for value in full_index)
+        info = self._current_info
+        if len(index) != info["ndim"] or any(
+            value < 0 or value >= size for value, size in zip(index, info["shape"])
+        ):
+            return False
+
+        location = map_full_index_to_table(index)
+        if info["ndim"] >= 3:
+            self._dim_indices = list(location.page_indices)
+            self._build_dim_controls(info["shape"])
+            self._reload_current_slice()
+
+        if location.row is not None and location.column is not None:
+            self._sheet.select_cell(location.row, location.column)
+            self._sheet.see(location.row, location.column)
+        return True
 
     def _sync_to_cache(self):
         if not self._current_ds_path or not self._hdf or not self._dirty:
@@ -285,3 +343,11 @@ class TablePanel(ttk.Frame):
     @property
     def current_dataset(self) -> str | None:
         return self._current_ds_path
+
+    @property
+    def current_info(self) -> dict | None:
+        return self._current_info
+
+    @property
+    def page_indices(self) -> tuple[int, ...]:
+        return tuple(self._dim_indices)

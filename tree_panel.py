@@ -7,6 +7,7 @@ class TreePanel(ttk.Frame):
         self._on_dataset_select = on_dataset_select
         self._hdf = None
         self._loaded_groups: set[str] = set()
+        self._suppress_select_events = False
 
         self.tree = ttk.Treeview(self, show="tree")
         vsb = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
@@ -51,6 +52,56 @@ class TreePanel(ttk.Frame):
                 )
         self._loaded_groups.add(parent_path)
 
+    def select_path(self, path: str, notify: bool = True) -> bool:
+        """Expand ancestors through the lazy model and select the node at path."""
+        normalized_path = path.strip("/")
+        if not normalized_path:
+            return False
+
+        parent_path = ""
+        parent_iid = ""
+        parts = normalized_path.split("/")
+        target_iid = None
+        for part_index, part in enumerate(parts):
+            self._lazy_load_children(parent_path, parent_iid)
+            child_path = f"{parent_path}/{part}" if parent_path else part
+            target_iid = next(
+                (
+                    iid
+                    for iid in self.tree.get_children(parent_iid)
+                    if self.tree.item(iid, "tags") and self.tree.item(iid, "tags")[0] == child_path
+                ),
+                None,
+            )
+            if target_iid is None:
+                return False
+
+            if part_index < len(parts) - 1:
+                tags = self.tree.item(target_iid, "tags")
+                if not tags or "group" not in tags:
+                    return False
+                if child_path not in self._loaded_groups:
+                    children = self.tree.get_children(target_iid)
+                    if children and not self.tree.item(children[0], "tags"):
+                        self.tree.delete(children[0])
+                    self._lazy_load_children(child_path, target_iid)
+                self.tree.item(target_iid, open=True)
+                parent_path = child_path
+                parent_iid = target_iid
+
+        if target_iid is None:
+            return False
+        if not notify:
+            self._suppress_select_events = True
+            self.after_idle(self._clear_select_suppression)
+        self.tree.selection_set(target_iid)
+        self.tree.focus(target_iid)
+        self.tree.see(target_iid)
+        return True
+
+    def _clear_select_suppression(self):
+        self._suppress_select_events = False
+
     def _format_shape(self, shape):
         if shape is None:
             return "?"
@@ -74,6 +125,8 @@ class TreePanel(ttk.Frame):
         self._lazy_load_children(grp_path, node)
 
     def _on_node_select(self, event):
+        if self._suppress_select_events:
+            return
         sel = self.tree.selection()
         if not sel:
             return

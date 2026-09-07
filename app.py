@@ -1,13 +1,54 @@
+import threading
 import tkinter as tk
+from dataclasses import dataclass
+from queue import Empty, Queue
 from tkinter import filedialog, messagebox, ttk
 
 import tkinterdnd2
 from tkinterdnd2 import TkinterDnD
 
+from dataset_statistics import compute_statistics, validate_statistics_dtype
 from edit_state import EditState
+from find_window import FindWindow
 from hdf_io import HdfManager
+from search import (
+    MAX_SEARCH_RESULTS,
+    NAME_SEARCH,
+    RESULT_BATCH_SIZE,
+    DatasetMeta,
+    SearchResult,
+    SearchSummary,
+    iter_name_matches,
+    load_dataset_metadata,
+    scan_datasets,
+)
+from statistics_window import StatisticsWindow
 from table_panel import TablePanel
 from tree_panel import TreePanel
+
+
+@dataclass
+class _SearchJob:
+    generation: int
+    file_generation: int
+    file_path: str
+    mode: str
+    query: str
+    objects: tuple[dict[str, object], ...]
+    datasets: tuple[DatasetMeta, ...] | None
+    dirty_data: dict[str, object]
+    cancel_event: threading.Event
+
+
+@dataclass
+class _StatisticsJob:
+    generation: int
+    file_generation: int
+    dataset_path: str
+    scope: str
+    page_indices: tuple[int, ...]
+    data: object
+    cancel_event: threading.Event
 
 
 class App:
@@ -21,8 +62,23 @@ class App:
         self.state = EditState()
 
         self._current_ds_path: str | None = None
+        self._file_generation = 0
+        self._closing = False
+        self._find_window: FindWindow | None = None
+        self._statistics_window: StatisticsWindow | None = None
+        self._search_queue = Queue()
+        self._search_generation = 0
+        self._search_active: _SearchJob | None = None
+        self._search_pending: _SearchJob | None = None
+        self._search_thread: threading.Thread | None = None
+        self._statistics_queue = Queue()
+        self._statistics_generation = 0
+        self._statistics_active: _StatisticsJob | None = None
+        self._statistics_thread: threading.Thread | None = None
+        self._background_poll_id = None
         self._build_menu()
         self._build_main_area()
+        self._update_statistics_menu_state()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Control-s>", lambda e: self._save())
@@ -42,6 +98,21 @@ class App:
         file_menu.add_separator()
         file_menu.add_command(label="Exit", accelerator="Alt+F4", command=self._on_close)
         menubar.add_cascade(label="File", menu=file_menu)
+
+        search_menu = tk.Menu(menubar, tearoff=False)
+        search_menu.add_command(label="Find...", command=self._show_find)
+        menubar.add_cascade(label="Search", menu=search_menu)
+
+        self._statistics_menu = tk.Menu(menubar, tearoff=False)
+        self._statistics_menu.add_command(
+            label="Current Page", command=lambda: self._start_statistics("Current Page")
+        )
+        self._current_page_menu_index = self._statistics_menu.index("end")
+        self._statistics_menu.add_command(
+            label="Entire Dataset", command=lambda: self._start_statistics("Entire Dataset")
+        )
+        self._entire_dataset_menu_index = self._statistics_menu.index("end")
+        menubar.add_cascade(label="Statistics", menu=self._statistics_menu)
         self.root.config(menu=menubar)
 
     def _build_main_area(self):
@@ -63,6 +134,34 @@ class App:
         self.status_label = ttk.Label(self.root, anchor="w", relief="sunken", padding=(4, 2))
         self.status_label.pack(fill="x", side="bottom")
 
+    def _update_statistics_menu_state(self):
+        if not hasattr(self, "_statistics_menu") or not hasattr(self, "table_panel"):
+            return
+        current_info = self.table_panel.current_info
+        has_dataset = self.hdf.is_open and current_info is not None
+        busy = (
+            self._search_active is not None
+            or self._search_pending is not None
+            or self._statistics_active is not None
+        )
+        self._statistics_menu.entryconfigure(
+            self._current_page_menu_index,
+            state="normal"
+            if has_dataset and current_info["ndim"] >= 3 and not busy
+            else "disabled",
+        )
+        self._statistics_menu.entryconfigure(
+            self._entire_dataset_menu_index,
+            state="normal" if has_dataset and not busy else "disabled",
+        )
+
+    def _has_background_task(self) -> bool:
+        return (
+            self._search_active is not None
+            or self._search_pending is not None
+            or self._statistics_active is not None
+        )
+
     def _open_file(self, filepath: str | None = None):
         if self._check_dirty_before_action() == "cancel":
             return
@@ -73,12 +172,19 @@ class App:
             )
         if not filepath:
             return
+        self._cancel_background_tasks()
+        self._file_generation += 1
         try:
             self.hdf.open(filepath)
             self.state.open(filepath)
             self._current_ds_path = None
             self.tree_panel.load_hdf(self.hdf)
             self.table_panel.load_hdf(self.hdf)
+            self._update_statistics_menu_state()
+            if self._find_window is not None:
+                self._find_window.clear_results("File changed; run a new search.")
+            if self._statistics_window is not None:
+                self._statistics_window.show_stale()
             self._update_title()
             self.status_label.config(text=f"Opened: {filepath}")
         except Exception as e:
@@ -86,6 +192,8 @@ class App:
 
     def _on_dataset_selected(self, ds_path: str):
         self.table_panel.show_dataset(ds_path)
+        self._current_ds_path = self.table_panel.current_dataset
+        self._update_statistics_menu_state()
 
     def _on_data_modified(self, ds_path: str):
         self.state.mark_dirty(ds_path)
@@ -99,6 +207,355 @@ class App:
             if p:
                 self._open_file(p)
                 break
+
+    def _on_search_result(self, result: SearchResult):
+        if not self.hdf.is_open:
+            return
+        if not self.tree_panel.select_path(result.object_path, notify=False):
+            self.status_label.config(text=f"Cannot locate: {result.location}")
+            return
+        if result.object_type == "Dataset":
+            if self.table_panel.current_dataset != result.object_path:
+                self.table_panel.show_dataset(result.object_path)
+            if result.index is not None and not self.table_panel.navigate_to_index(
+                result.object_path, result.index
+            ):
+                self.status_label.config(text=f"Cannot locate cell: {result.location}")
+                return
+            self._current_ds_path = self.table_panel.current_dataset
+            self._update_statistics_menu_state()
+            self.status_label.config(text=f"Located: {result.location}")
+        else:
+            self.status_label.config(text=f"Located: {result.location}")
+
+    def _show_find(self):
+        if self._find_window is None or not self._find_window.window.winfo_exists():
+            self._find_window = FindWindow(
+                self.root,
+                on_search=self._start_find_search,
+                on_result=self._on_search_result,
+                on_close=self._on_find_window_closed,
+            )
+        else:
+            self._find_window.window.deiconify()
+            self._find_window.window.lift()
+            self._find_window.window.focus_set()
+
+    def _on_find_window_closed(self):
+        self._cancel_find_search()
+        self._find_window = None
+
+    def _start_find_search(self, query: str, mode: str):
+        if self._find_window is None:
+            return
+        self._find_window.begin_search(query, mode)
+        if not self.hdf.is_open:
+            self._find_window.show_error("No HDF file is open.")
+            return
+        if self._statistics_active is not None:
+            self._find_window.show_error("Statistics is still running; please wait.")
+            return
+
+        try:
+            self.table_panel.sync_to_cache()
+            if mode == NAME_SEARCH:
+                objects = tuple(self.hdf.iter_objects())
+                datasets = None
+            else:
+                objects = ()
+                datasets = None
+            file_path = self.hdf.filepath
+            if file_path is None:
+                raise RuntimeError("No HDF file is open")
+            dirty_data = {
+                path: cached
+                for path in self.state.dirty_datasets
+                if (cached := self.hdf.get_cached_data(path)) is not None
+            }
+        except Exception as exc:
+            self._find_window.show_error(f"Failed to prepare search: {exc}")
+            return
+
+        self._search_generation += 1
+        job = _SearchJob(
+            generation=self._search_generation,
+            file_generation=self._file_generation,
+            file_path=file_path,
+            mode=mode,
+            query=query,
+            objects=objects,
+            datasets=datasets,
+            dirty_data=dirty_data,
+            cancel_event=threading.Event(),
+        )
+        if self._search_active is not None:
+            self._search_active.cancel_event.set()
+            self._search_pending = job
+            self._find_window.set_status("Cancelling previous search...")
+            self._ensure_background_poll()
+            return
+        self._begin_search_job(job)
+
+    def _begin_search_job(self, job: _SearchJob):
+        if job.mode == NAME_SEARCH:
+            self._run_name_search(job)
+            return
+
+        self._search_active = job
+        self.table_panel.set_editing_blocked(True)
+        self._update_statistics_menu_state()
+        self._search_thread = threading.Thread(
+            target=self._run_search_worker,
+            args=(job,),
+            name="hdfviewer-search",
+            daemon=True,
+        )
+        self._search_thread.start()
+        self._ensure_background_poll()
+
+    def _run_name_search(self, job: _SearchJob):
+        total = 0
+        shown = 0
+        batch: list[SearchResult] = []
+        for result in iter_name_matches(job.objects, job.query):
+            total += 1
+            if shown >= MAX_SEARCH_RESULTS:
+                continue
+            batch.append(result)
+            shown += 1
+            if len(batch) >= RESULT_BATCH_SIZE:
+                if self._find_window is not None:
+                    self._find_window.add_results(batch)
+                batch = []
+        if batch and self._find_window is not None:
+            self._find_window.add_results(batch)
+        if (
+            self._find_window is not None
+            and job.file_generation == self._file_generation
+            and job.generation == self._search_generation
+        ):
+            self._find_window.finish(SearchSummary(total, shown, 0, 0, (), False))
+
+    def _run_search_worker(self, job: _SearchJob):
+        try:
+            datasets = job.datasets
+            if datasets is None:
+                datasets = load_dataset_metadata(job.file_path)
+            summary = scan_datasets(
+                job.file_path,
+                datasets,
+                job.query,
+                job.mode,
+                dirty_data=job.dirty_data,
+                cancel_event=job.cancel_event,
+                on_progress=lambda path, processed, total: self._search_queue.put(
+                    ("progress", job.generation, path, processed, total)
+                ),
+                on_results=lambda batch: self._search_queue.put(("results", job.generation, batch)),
+                on_error=lambda path, error: self._search_queue.put(
+                    ("error", job.generation, path, error)
+                ),
+            )
+        except Exception as exc:
+            summary = SearchSummary(0, 0, 0, 0, (f"{job.file_path}: {exc}",), False)
+        self._search_queue.put(("complete", job.generation, summary))
+
+    def _handle_search_event(self, event):
+        kind = event[0]
+        generation = event[1]
+        if kind == "complete":
+            self._finish_search_job(generation, event[2])
+            return
+
+        job = self._search_active
+        if job is None or job.generation != generation:
+            return
+        if (
+            self._find_window is None
+            or generation != self._search_generation
+            or job.file_generation != self._file_generation
+        ):
+            return
+        if kind == "progress":
+            self._find_window.update_progress(event[2], event[3], event[4])
+        elif kind == "results":
+            self._find_window.add_results(event[2])
+        elif kind == "error":
+            self._find_window.set_status(
+                f"Searching... skipped {event[2] or 'a Dataset'}: {event[3]}"
+            )
+
+    def _finish_search_job(self, generation: int, summary: SearchSummary):
+        job = self._search_active
+        if job is None or job.generation != generation:
+            return
+        self._search_active = None
+        self._search_thread = None
+        is_current = (
+            not self._closing
+            and self._find_window is not None
+            and generation == self._search_generation
+            and job.file_generation == self._file_generation
+        )
+        if is_current:
+            self._find_window.finish(summary)
+
+        pending = self._search_pending
+        self._search_pending = None
+        if (
+            pending is not None
+            and not self._closing
+            and self._find_window is not None
+            and pending.file_generation == self._file_generation
+        ):
+            self._begin_search_job(pending)
+        else:
+            self._release_editing_after_background_task()
+        self._update_statistics_menu_state()
+
+    def _cancel_find_search(self):
+        self._search_generation += 1
+        self._search_pending = None
+        if self._search_active is not None:
+            self._search_active.cancel_event.set()
+        else:
+            self._release_editing_after_background_task()
+        self._update_statistics_menu_state()
+
+    def _get_statistics_window(self) -> StatisticsWindow:
+        if self._statistics_window is None or not self._statistics_window.window.winfo_exists():
+            self._statistics_window = StatisticsWindow(self.root, self._on_statistics_window_closed)
+        else:
+            self._statistics_window.window.deiconify()
+            self._statistics_window.window.lift()
+        return self._statistics_window
+
+    def _on_statistics_window_closed(self):
+        self._statistics_generation += 1
+        if self._statistics_active is not None:
+            self._statistics_active.cancel_event.set()
+        self._statistics_window = None
+
+    def _start_statistics(self, scope: str):
+        window = self._get_statistics_window()
+        if not self.hdf.is_open or self.table_panel.current_dataset is None:
+            window.show_error("No Dataset is open.")
+            return
+        if self._has_background_task():
+            window.show_error("Another search or statistics task is still running.")
+            return
+
+        dataset_path = self.table_panel.current_dataset
+        info = self.table_panel.current_info
+        if info is None:
+            window.show_error("No Dataset is open.")
+            return
+        if scope == "Current Page" and info["ndim"] < 3:
+            window.show_error("Current Page is only available for ndim >= 3 datasets.")
+            return
+
+        try:
+            self.table_panel.sync_to_cache()
+            data = self.hdf.read_data(dataset_path)
+            page_indices = self.table_panel.page_indices
+            if scope == "Current Page":
+                data = self.hdf.extract_2d_slice(dataset_path, page_indices)
+            validate_statistics_dtype(data.dtype)
+            file_generation = self._file_generation
+        except Exception as exc:
+            window.show_error(f"Cannot calculate statistics: {exc}")
+            return
+
+        self._statistics_generation += 1
+        job = _StatisticsJob(
+            generation=self._statistics_generation,
+            file_generation=file_generation,
+            dataset_path=dataset_path,
+            scope=scope,
+            page_indices=page_indices,
+            data=data,
+            cancel_event=threading.Event(),
+        )
+        self._statistics_active = job
+        self.table_panel.set_editing_blocked(True)
+        window.show_running(dataset_path, scope, page_indices)
+        self._statistics_thread = threading.Thread(
+            target=self._run_statistics_worker,
+            args=(job,),
+            name="hdfviewer-statistics",
+            daemon=True,
+        )
+        self._statistics_thread.start()
+        self._update_statistics_menu_state()
+        self._ensure_background_poll()
+
+    def _run_statistics_worker(self, job: _StatisticsJob):
+        try:
+            values = compute_statistics(job.data)
+        except Exception as exc:
+            self._statistics_queue.put(("error", job.generation, str(exc)))
+        else:
+            self._statistics_queue.put(("complete", job.generation, values))
+
+    def _handle_statistics_event(self, event):
+        kind, generation = event[0], event[1]
+        job = self._statistics_active
+        if job is None or job.generation != generation:
+            return
+        self._statistics_active = None
+        self._statistics_thread = None
+        is_current = (
+            not self._closing
+            and job.file_generation == self._file_generation
+            and self.table_panel.current_dataset == job.dataset_path
+        )
+        if self._statistics_window is not None and is_current:
+            if kind == "complete":
+                self._statistics_window.show_result(
+                    job.dataset_path,
+                    job.scope,
+                    job.page_indices,
+                    event[2],
+                )
+            else:
+                self._statistics_window.show_error(f"Cannot calculate statistics: {event[2]}")
+        elif self._statistics_window is not None:
+            self._statistics_window.show_stale()
+        self._release_editing_after_background_task()
+        self._update_statistics_menu_state()
+
+    def _ensure_background_poll(self):
+        if self._closing or self._background_poll_id is not None:
+            return
+        self._background_poll_id = self.root.after(50, self._poll_background_events)
+
+    def _poll_background_events(self):
+        self._background_poll_id = None
+        if self._closing:
+            return
+        for _ in range(200):
+            try:
+                event = self._search_queue.get_nowait()
+            except Empty:
+                break
+            self._handle_search_event(event)
+        for _ in range(200):
+            try:
+                event = self._statistics_queue.get_nowait()
+            except Empty:
+                break
+            self._handle_statistics_event(event)
+
+        if (
+            self._has_background_task()
+            or not self._search_queue.empty()
+            or not self._statistics_queue.empty()
+        ):
+            self._ensure_background_poll()
+
+    def _release_editing_after_background_task(self):
+        if self._search_active is None and self._statistics_active is None:
+            self.table_panel.set_editing_blocked(False)
 
     def _save(self):
         if not self.hdf.is_open:
@@ -139,6 +596,8 @@ class App:
     def _on_close(self):
         if self._check_dirty_before_action() == "cancel":
             return
+        self._closing = True
+        self._cancel_background_tasks()
         self.hdf.close()
         self.root.destroy()
 
