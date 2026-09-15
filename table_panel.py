@@ -6,6 +6,8 @@ from tkinter import ttk
 import numpy as np
 import tksheet
 
+from dataset_statistics import STATISTICS_HIGHLIGHT_KINDS, statistics_mask
+
 EDITING_BLOCK_BINDINGS = (
     "edit_cell",
     "edit_header",
@@ -15,6 +17,9 @@ EDITING_BLOCK_BINDINGS = (
     "delete",
     "undo",
 )
+
+HIGHLIGHT_BACKGROUND = "#fff0a6"
+HIGHLIGHT_FOREGROUND = "#1f2937"
 
 
 @dataclass(frozen=True)
@@ -33,6 +38,18 @@ def map_full_index_to_table(full_index: tuple[int, ...]) -> TableLocation:
     return TableLocation(None, None, ())
 
 
+def table_cells_for_statistics(data: np.ndarray, kind: str) -> list[tuple[int, int]]:
+    """Map one statistics mask to the displayed table's row and column cells."""
+    mask = statistics_mask(data, kind)
+    if mask.ndim == 0:
+        return [(0, 0)] if bool(mask.item()) else []
+    if mask.ndim == 1:
+        return [(int(row), 0) for row in np.flatnonzero(mask)]
+    if mask.ndim == 2:
+        return [(int(row), int(column)) for row, column in np.argwhere(mask)]
+    raise ValueError("Table highlighting requires a scalar, 1D, or 2D page")
+
+
 class TablePanel(ttk.Frame):
     def __init__(self, parent, on_data_modified: Callable[[str], None] | None = None):
         super().__init__(parent)
@@ -45,6 +62,7 @@ class TablePanel(ttk.Frame):
         self._modifications_enabled: bool = False
         self._editing_blocked: bool = False
         self._dirty: bool = False
+        self._highlight_kind: str | None = None
 
         self._build_ui()
 
@@ -79,6 +97,7 @@ class TablePanel(ttk.Frame):
 
     def clear(self):
         self.sync_to_cache()
+        self.clear_highlight()
         self._modifications_enabled = False
         self._sheet.set_sheet_data([])
         self._current_ds_path = None
@@ -95,11 +114,14 @@ class TablePanel(ttk.Frame):
         if self._hdf is None or not self._hdf.is_open:
             return
 
+        normalized_path = ds_path.strip("/")
+        if self._current_ds_path != normalized_path:
+            self.clear_highlight()
         self.sync_to_cache()
         self._modifications_enabled = False
 
-        self._current_ds_path = ds_path
-        info = self._hdf.get_dataset_info(ds_path)
+        self._current_ds_path = normalized_path
+        info = self._hdf.get_dataset_info(normalized_path)
         self._current_info = info
         ndim = info["ndim"]
         shape = info["shape"]
@@ -107,12 +129,12 @@ class TablePanel(ttk.Frame):
         if ndim <= 2:
             self._dim_indices = []
             self._clear_dim_controls()
-            data = self._hdf.extract_2d_slice(ds_path, ())
+            data = self._hdf.extract_2d_slice(normalized_path, ())
             self._display_data(data, info)
         else:
             self._dim_indices = [0] * (ndim - 2)
             self._build_dim_controls(shape)
-            data = self._hdf.extract_2d_slice(ds_path, tuple(self._dim_indices))
+            data = self._hdf.extract_2d_slice(normalized_path, tuple(self._dim_indices))
             self._display_data(data, info)
 
         self._dirty = False
@@ -120,6 +142,7 @@ class TablePanel(ttk.Frame):
         self._update_status()
 
     def _display_data(self, data: np.ndarray, info: dict):
+        self._clear_sheet_highlight(redraw=False)
         self._sheet.set_sheet_data([])
         if data.ndim == 0:
             self._sheet.set_sheet_data([[str(data.item())]])
@@ -136,6 +159,8 @@ class TablePanel(ttk.Frame):
                 rows = data.tolist()
             self._sheet.set_sheet_data(rows)
 
+        self._refresh_highlight(data)
+
         shape_str = "×".join(str(s) for s in info["shape"])
         self._info_bar.config(
             text=f" {info['path']}   shape: ({shape_str})   dtype: {info['dtype']}"
@@ -149,6 +174,78 @@ class TablePanel(ttk.Frame):
         if isinstance(v, bytes):
             return v.decode("utf-8", errors="replace")
         return str(v)
+
+    def set_highlight_kind(self, kind: str):
+        if kind not in STATISTICS_HIGHLIGHT_KINDS:
+            raise ValueError(f"Unsupported table highlight kind: {kind}")
+        self._highlight_kind = kind
+        self._refresh_current_highlight()
+
+    def clear_highlight(self):
+        self._highlight_kind = None
+        self._clear_sheet_highlight()
+
+    def _refresh_current_highlight(self):
+        if (
+            self._hdf is None
+            or not self._hdf.is_open
+            or self._current_ds_path is None
+            or self._current_info is None
+        ):
+            self._clear_sheet_highlight()
+            return
+        data = self._hdf.extract_2d_slice(self._current_ds_path, self.page_indices)
+        if self._dirty:
+            data = self._data_with_current_sheet_values(data)
+        self._refresh_highlight(data)
+
+    def _data_with_current_sheet_values(self, data: np.ndarray) -> np.ndarray:
+        sheet_rows = self._sheet.get_sheet_data()
+        if not sheet_rows:
+            return data
+
+        display_data = np.array(data, copy=True)
+        if display_data.ndim == 0:
+            value = sheet_rows[0][0] if sheet_rows[0] else 0
+            display_data[()] = self._highlight_value(value, display_data.dtype)
+        elif display_data.ndim == 1:
+            for row_index, row in enumerate(sheet_rows[: display_data.shape[0]]):
+                if row:
+                    display_data[row_index] = self._highlight_value(row[0], display_data.dtype)
+        else:
+            for row_index, row in enumerate(sheet_rows[: display_data.shape[0]]):
+                for column_index, value in enumerate(row[: display_data.shape[1]]):
+                    display_data[row_index, column_index] = self._highlight_value(
+                        value, display_data.dtype
+                    )
+        return display_data
+
+    def _highlight_value(self, value, dtype):
+        if isinstance(value, (str, bytes)) or value is None:
+            return self._to_native(value, dtype)
+        return value
+
+    def _clear_sheet_highlight(self, redraw: bool = True):
+        self._sheet.dehighlight_all(
+            cells=True,
+            rows=False,
+            columns=False,
+            header=False,
+            index=False,
+            redraw=redraw,
+        )
+
+    def _refresh_highlight(self, data: np.ndarray):
+        self._clear_sheet_highlight()
+        if self._highlight_kind is None:
+            return
+        cells = table_cells_for_statistics(data, self._highlight_kind)
+        if cells:
+            self._sheet.highlight_cells(
+                cells=cells,
+                bg=HIGHLIGHT_BACKGROUND,
+                fg=HIGHLIGHT_FOREGROUND,
+            )
 
     def _clear_dim_controls(self):
         for child in self._dims_frame.winfo_children():
@@ -218,6 +315,8 @@ class TablePanel(ttk.Frame):
             return
         self._dirty = True
         self._update_status()
+        if self._highlight_kind is not None:
+            self._refresh_current_highlight()
         if self._on_data_modified and self._current_ds_path:
             self._on_data_modified(self._current_ds_path)
 
@@ -226,6 +325,8 @@ class TablePanel(ttk.Frame):
             return
         self._dirty = True
         self._update_status()
+        if self._highlight_kind is not None:
+            self._refresh_current_highlight()
         if self._on_data_modified and self._current_ds_path:
             self._on_data_modified(self._current_ds_path)
 

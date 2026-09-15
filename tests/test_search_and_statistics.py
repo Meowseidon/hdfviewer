@@ -12,6 +12,7 @@ from dataset_statistics import (
     StatisticsCancelled,
     compute_statistics,
     current_page,
+    statistics_mask,
 )
 from search import (
     DATA_SEARCH,
@@ -27,7 +28,7 @@ from search import (
     iter_name_matches,
     scan_datasets,
 )
-from table_panel import map_full_index_to_table
+from table_panel import map_full_index_to_table, table_cells_for_statistics
 
 
 class SearchTests(unittest.TestCase):
@@ -303,13 +304,68 @@ class StatisticsTests(unittest.TestCase):
         values = compute_statistics(np.array([-2, 0, 3, np.nan, np.inf, -np.inf]))
         self.assertEqual(
             values,
-            {"Total": 6, "Zero": 1, "Non-zero": 5, "Negative": 2, "Non-negative": 3},
+            {
+                "Total": 6,
+                "Zero": 1,
+                "Non-zero": 5,
+                "Positive": 2,
+                "Negative": 2,
+                "Non-negative": 3,
+            },
         )
         self.assertEqual(
             compute_statistics(np.array([False, True, False])),
-            {"Total": 3, "Zero": 2, "Non-zero": 1, "Negative": 0, "Non-negative": 3},
+            {
+                "Total": 3,
+                "Zero": 2,
+                "Non-zero": 1,
+                "Positive": 1,
+                "Negative": 0,
+                "Non-negative": 3,
+            },
         )
         self.assertEqual(compute_statistics(np.array([0, 2], dtype=np.uint32))["Negative"], 0)
+
+    def test_statistics_masks_define_highlight_classification(self):
+        values = np.array([-2.0, 0.0, 3.0, np.nan, np.inf, -np.inf])
+        expected = {
+            "Zero": [False, True, False, False, False, False],
+            "Non-zero": [True, False, True, True, True, True],
+            "Positive": [False, False, True, False, True, False],
+            "Negative": [True, False, False, False, False, True],
+            "Non-negative": [False, True, True, False, True, False],
+        }
+        for kind, mask in expected.items():
+            np.testing.assert_array_equal(statistics_mask(values, kind), mask)
+
+        bool_values = np.array([False, True])
+        np.testing.assert_array_equal(statistics_mask(bool_values, "Zero"), [True, False])
+        np.testing.assert_array_equal(statistics_mask(bool_values, "Non-zero"), [False, True])
+        np.testing.assert_array_equal(statistics_mask(bool_values, "Positive"), [False, True])
+        np.testing.assert_array_equal(statistics_mask(bool_values, "Negative"), [False, False])
+
+        unsigned_values = np.array([0, 2], dtype=np.uint32)
+        np.testing.assert_array_equal(statistics_mask(unsigned_values, "Positive"), [False, True])
+        np.testing.assert_array_equal(statistics_mask(unsigned_values, "Negative"), [False, False])
+
+    def test_table_cells_follow_statistics_masks(self):
+        values = np.array([[-2.0, 0.0, 3.0], [np.nan, np.inf, -np.inf]])
+        self.assertEqual(
+            table_cells_for_statistics(values, "Zero"),
+            [(0, 1)],
+        )
+        self.assertEqual(
+            table_cells_for_statistics(values, "Non-zero"),
+            [(0, 0), (0, 2), (1, 0), (1, 1), (1, 2)],
+        )
+        self.assertEqual(
+            table_cells_for_statistics(values, "Positive"),
+            [(0, 2), (1, 1)],
+        )
+        self.assertEqual(
+            table_cells_for_statistics(values, "Negative"),
+            [(0, 0), (1, 2)],
+        )
 
     def test_statistics_reject_string_and_complex(self):
         with self.assertRaises(TypeError):
@@ -339,7 +395,14 @@ class StatisticsTests(unittest.TestCase):
         self.assertFalse(page.flags.c_contiguous)
         self.assertEqual(
             compute_statistics(page),
-            {"Total": 6, "Zero": 0, "Non-zero": 6, "Negative": 0, "Non-negative": 6},
+            {
+                "Total": 6,
+                "Zero": 0,
+                "Non-zero": 6,
+                "Positive": 6,
+                "Negative": 0,
+                "Non-negative": 6,
+            },
         )
         data_4d = np.arange(2 * 3 * 4 * 5).reshape(2, 3, 4, 5)
         np.testing.assert_array_equal(current_page(data_4d, [3, 4]), data_4d[:, :, 3, 4])

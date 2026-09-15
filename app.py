@@ -192,8 +192,10 @@ class App:
             messagebox.showerror("Error", f"Failed to open file:\n{e}")
 
     def _on_dataset_selected(self, ds_path: str):
+        previous_dataset = self.table_panel.current_dataset
         self.table_panel.show_dataset(ds_path)
         self._current_ds_path = self.table_panel.current_dataset
+        self._mark_statistics_stale_if_dataset_changed(previous_dataset)
         self._update_statistics_menu_state()
 
     def _on_data_modified(self, ds_path: str):
@@ -216,8 +218,10 @@ class App:
             self.status_label.config(text=f"Cannot locate: {result.location}")
             return
         if result.object_type == "Dataset":
+            previous_dataset = self.table_panel.current_dataset
             if self.table_panel.current_dataset != result.object_path:
                 self.table_panel.show_dataset(result.object_path)
+                self._mark_statistics_stale_if_dataset_changed(previous_dataset)
             if result.index is not None and not self.table_panel.navigate_to_index(
                 result.object_path, result.index
             ):
@@ -424,11 +428,26 @@ class App:
 
     def _get_statistics_window(self) -> StatisticsWindow:
         if self._statistics_window is None or not self._statistics_window.window.winfo_exists():
-            self._statistics_window = StatisticsWindow(self.root, self._on_statistics_window_closed)
+            self._statistics_window = StatisticsWindow(
+                self.root,
+                self._on_statistics_window_closed,
+                on_highlight=self._on_statistics_highlight,
+                on_clear_highlight=self.table_panel.clear_highlight,
+            )
         else:
             self._statistics_window.window.deiconify()
             self._statistics_window.window.lift()
         return self._statistics_window
+
+    def _on_statistics_highlight(self, kind: str):
+        self.table_panel.set_highlight_kind(kind)
+
+    def _mark_statistics_stale_if_dataset_changed(self, previous_dataset: str | None):
+        if (
+            previous_dataset != self.table_panel.current_dataset
+            and self._statistics_window is not None
+        ):
+            self._statistics_window.show_stale()
 
     def _on_statistics_window_closed(self):
         self._statistics_generation += 1

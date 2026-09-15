@@ -8,6 +8,15 @@ import numpy as np
 
 STATISTICS_BLOCK_ELEMENTS = 65536
 SUPPORTED_STATISTICS_KINDS = {"i", "u", "f", "b"}
+STATISTICS_HIGHLIGHT_KINDS = ("Zero", "Non-zero", "Positive", "Negative")
+
+_STATISTICS_COMPARISONS = {
+    "Zero": np.equal,
+    "Non-zero": np.not_equal,
+    "Positive": np.greater,
+    "Negative": np.less,
+    "Non-negative": np.greater_equal,
+}
 
 
 class StatisticsCancelled(Exception):
@@ -53,21 +62,35 @@ def _iter_blocks(array: np.ndarray, cancel_event: Event | None):
         _check_cancelled(cancel_event)
 
 
+def statistics_mask(data: np.ndarray, kind: str) -> np.ndarray:
+    """Return the NumPy-comparison mask for one supported statistics kind."""
+    try:
+        comparison = _STATISTICS_COMPARISONS[kind]
+    except KeyError as exc:
+        raise ValueError(f"Unknown statistics kind: {kind}") from exc
+
+    array = np.asarray(data)
+    validate_statistics_dtype(array.dtype)
+    return np.asarray(comparison(array, 0), dtype=bool)
+
+
 def compute_statistics(data: np.ndarray, cancel_event: Event | None = None) -> dict[str, int]:
     array = np.asarray(data)
     validate_statistics_dtype(array.dtype)
-    total = zero = non_zero = negative = non_negative = 0
+    total = zero = non_zero = positive = negative = non_negative = 0
     for block in _iter_blocks(array, cancel_event):
         total += int(block.size)
-        zero += int(np.count_nonzero(block == 0))
-        non_zero += int(np.count_nonzero(block != 0))
-        negative += int(np.count_nonzero(block < 0))
-        non_negative += int(np.count_nonzero(block >= 0))
+        zero += int(np.count_nonzero(statistics_mask(block, "Zero")))
+        non_zero += int(np.count_nonzero(statistics_mask(block, "Non-zero")))
+        positive += int(np.count_nonzero(statistics_mask(block, "Positive")))
+        negative += int(np.count_nonzero(statistics_mask(block, "Negative")))
+        non_negative += int(np.count_nonzero(statistics_mask(block, "Non-negative")))
     _check_cancelled(cancel_event)
     return {
         "Total": total,
         "Zero": zero,
         "Non-zero": non_zero,
+        "Positive": positive,
         "Negative": negative,
         "Non-negative": non_negative,
     }
