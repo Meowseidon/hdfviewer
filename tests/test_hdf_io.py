@@ -76,6 +76,110 @@ class HdfManagerTests(unittest.TestCase):
         with h5py.File(target_path, "r") as target:
             self.assertEqual(target["vector"][2], 42)
 
+    def test_delete_columns_saves_new_shape_and_preserves_dtype_and_attributes(self):
+        ds = self.manager._file["group/matrix"]
+        ds.attrs["units"] = "cm"
+        ds.attrs.create("version", np.array([2], dtype=np.int16))
+        self.manager.write_cell("group/matrix", 0, 2, 99)
+
+        self.manager.delete_columns("group/matrix", [1])
+
+        self.assertEqual(self.manager.get_dataset_info("group/matrix")["shape"], (2, 2))
+        self.assertEqual(self.manager._file["group/matrix"].shape, (2, 3))
+        self.manager.save()
+        self.manager.close()
+        with h5py.File(self.source_path, "r") as hdf:
+            ds = hdf["group/matrix"]
+            np.testing.assert_array_equal(ds[:], [[0, 99], [3, 5]])
+            self.assertEqual(ds.dtype, np.dtype(np.int64))
+            self.assertEqual(ds.attrs["units"], "cm")
+            self.assertEqual(ds.attrs.get_id("version").dtype, np.dtype(np.int16))
+
+    def test_delete_columns_applies_to_all_pages_and_save_as_preserves_source(self):
+        target = Path(self.temp_dir.name) / "deleted-columns.h5"
+        original = np.arange(24).reshape(2, 3, 4)
+        self.manager.delete_columns("group/volume", [0, 2])
+        self.manager.save(target_path=str(target))
+        self.manager.close()
+
+        with h5py.File(target, "r") as hdf:
+            np.testing.assert_array_equal(hdf["group/volume"][:], original[:, [1], :])
+        with h5py.File(self.source_path, "r") as hdf:
+            np.testing.assert_array_equal(hdf["group/volume"][:], original)
+
+    def test_delete_all_columns_and_compressed_dataset(self):
+        self.manager._file.create_dataset(
+            "compressed", data=np.arange(6).reshape(2, 3), compression="gzip", shuffle=True
+        ).attrs["label"] = "keep"
+        self.manager.delete_columns("compressed", [0, 1, 2])
+        self.manager.delete_columns("group/matrix", [0, 1, 2])
+        self.manager.save()
+        self.manager.close()
+
+        with h5py.File(self.source_path, "r") as hdf:
+            self.assertEqual(hdf["compressed"].shape, (2, 0))
+            self.assertEqual(hdf["compressed"].compression, "gzip")
+            self.assertTrue(hdf["compressed"].shuffle)
+            self.assertEqual(hdf["compressed"].attrs["label"], "keep")
+            self.assertEqual(hdf["group/matrix"].shape, (2, 0))
+
+    def test_delete_group_is_staged_hides_descendants_and_clears_their_edits(self):
+        self.manager.write_cell("group/matrix", 0, 0, 99)
+        self.manager.write_cell("vector", 0, 0, 88)
+        self.manager.delete_object("group/matrix")
+        self.manager.delete_object("group")
+
+        self.assertEqual(self.manager.deleted_paths, {"group"})
+        self.assertEqual([item["path"] for item in self.manager.iter_objects()], ["vector"])
+        self.assertEqual([item["path"] for item in self.manager.get_children("")], ["vector"])
+        self.assertIsNone(self.manager.get_cached_data("group/matrix"))
+        self.assertEqual(self.manager.dirty_datasets, {"vector"})
+        with self.assertRaises(KeyError):
+            self.manager.read_data("group/volume")
+        self.assertIn("group", self.manager._file)
+
+        self.manager.save()
+        self.manager.close()
+        with h5py.File(self.source_path, "r") as hdf:
+            self.assertNotIn("group", hdf)
+            self.assertEqual(hdf["vector"][0], 88)
+
+    def test_delete_dataset_save_as_changes_only_the_copy(self):
+        target = Path(self.temp_dir.name) / "deleted-object.h5"
+        self.manager.delete_object("group/matrix")
+        self.assertTrue(self.manager.has_dirty_data)
+        self.manager.save(target_path=str(target), datasets=set())
+        self.assertFalse(self.manager.has_dirty_data)
+        self.manager.close()
+
+        with h5py.File(target, "r") as hdf:
+            self.assertNotIn("group/matrix", hdf)
+            self.assertIn("group/volume", hdf)
+        with h5py.File(self.source_path, "r") as hdf:
+            self.assertIn("group/matrix", hdf)
+
+    def test_discarding_deletions_leaves_original_file_unchanged(self):
+        self.manager.delete_columns("group/matrix", [1])
+        self.manager.delete_object("group/volume")
+        self.manager.close()
+        self.manager.open(str(self.source_path))
+
+        self.assertFalse(self.manager.has_dirty_data)
+        self.assertEqual(self.manager.get_dataset_info("group/matrix")["shape"], (2, 3))
+        self.assertEqual(self.manager.get_dataset_info("group/volume")["shape"], (2, 3, 4))
+
+    def test_root_and_invalid_deletions_are_rejected_without_changes(self):
+        for path in ("", "/", "."):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.manager.delete_object(path)
+        with self.assertRaises(KeyError):
+            self.manager.delete_object("missing")
+        with self.assertRaises(ValueError):
+            self.manager.delete_columns("vector", [0])
+        with self.assertRaises(ValueError):
+            self.manager.delete_columns("group/matrix", [3])
+        self.assertFalse(self.manager.has_dirty_data)
+
 
 if __name__ == "__main__":
     unittest.main()

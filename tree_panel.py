@@ -1,10 +1,12 @@
+import tkinter as tk
 from tkinter import ttk
 
 
 class TreePanel(ttk.Frame):
-    def __init__(self, parent, on_dataset_select=None):
+    def __init__(self, parent, on_dataset_select=None, on_delete=None):
         super().__init__(parent)
         self._on_dataset_select = on_dataset_select
+        self._on_delete = on_delete
         self._hdf = None
         self._loaded_groups: set[str] = set()
         self._suppress_select_events = False
@@ -20,6 +22,29 @@ class TreePanel(ttk.Frame):
 
         self.tree.bind("<<TreeviewOpen>>", self._on_node_open)
         self.tree.bind("<<TreeviewSelect>>", self._on_node_select)
+        self.tree.bind("<Button-3>", self._show_context_menu)
+        self.tree.bind("<Delete>", self._delete_selected)
+        self._context_menu = tk.Menu(self, tearoff=False)
+        self._context_menu.add_command(label="Delete...", command=self._delete_selected)
+
+    def _show_context_menu(self, event):
+        node = self.tree.identify_row(event.y)
+        if not node or not self.tree.item(node, "tags"):
+            return
+        self.tree.selection_set(node)
+        self.tree.focus(node)
+        try:
+            self._context_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._context_menu.grab_release()
+
+    def _delete_selected(self, event=None):
+        selection = self.tree.selection()
+        if selection and self._on_delete:
+            tags = self.tree.item(selection[0], "tags")
+            if tags and len(tags) >= 2:
+                self._on_delete(tags[0], tags[1])
+        return "break"
 
     def load_hdf(self, hdf_manager):
         self._hdf = hdf_manager

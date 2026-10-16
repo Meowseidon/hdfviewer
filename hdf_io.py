@@ -1,6 +1,7 @@
 import shutil
 from threading import RLock
 from typing import Any
+from uuid import uuid4
 
 import h5py
 import numpy as np
@@ -16,6 +17,7 @@ class HdfManager:
         self._path: str | None = None
         self._cache: dict[str, np.ndarray] = {}
         self._dirty: set[str] = set()
+        self._deleted: set[str] = set()
 
     def open(self, path: str):
         with HDF_IO_LOCK:
@@ -24,6 +26,7 @@ class HdfManager:
             self._path = path
             self._cache.clear()
             self._dirty.clear()
+            self._deleted.clear()
 
     def close(self):
         with HDF_IO_LOCK:
@@ -33,6 +36,7 @@ class HdfManager:
                 self._path = None
                 self._cache.clear()
                 self._dirty.clear()
+                self._deleted.clear()
 
     @property
     def is_open(self) -> bool:
@@ -46,6 +50,51 @@ class HdfManager:
         if self._file is None:
             raise RuntimeError("No file open")
 
+    def _is_deleted(self, path: str) -> bool:
+        path = path.strip("/")
+        return any(path == deleted or path.startswith(deleted + "/") for deleted in self._deleted)
+
+    def delete_object(self, path: str):
+        """Stage removal of one link (and a Group's contents) until Save."""
+        with HDF_IO_LOCK:
+            self._ensure()
+            path = path.strip("/")
+            if not path or path == ".":
+                raise ValueError("The root Group cannot be deleted")
+            if self._is_deleted(path):
+                raise KeyError(path)
+            self._file[path]  # Validate before changing the staged state.
+            self._deleted = {item for item in self._deleted if not item.startswith(path + "/")}
+            self._deleted.add(path)
+            for cached_path in list(self._cache):
+                if self._is_deleted(cached_path):
+                    del self._cache[cached_path]
+                    self._dirty.discard(cached_path)
+
+    def delete_columns(self, path: str, columns: list[int]):
+        with HDF_IO_LOCK:
+            self.validate_column_deletion(path)
+            data = self.read_data(path)
+            if not columns or any(column < 0 or column >= data.shape[1] for column in columns):
+                raise ValueError("Invalid column selection")
+            self._cache[path] = np.delete(data, sorted(set(columns)), axis=1)
+            self._dirty.add(path)
+
+    def validate_column_deletion(self, path: str):
+        with HDF_IO_LOCK:
+            info = self.get_dataset_info(path)
+            if info["ndim"] < 2:
+                raise ValueError("Column deletion requires a Dataset with at least two dimensions")
+            ds = self._file[path]
+            if ds.is_virtual or ds.external or h5py.h5o.get_info(ds.id).rc > 1:
+                raise ValueError(
+                    "Column deletion is unsupported for virtual, external, or multiply linked Datasets"
+                )
+
+    @property
+    def deleted_paths(self) -> frozenset[str]:
+        return frozenset(self._deleted)
+
     def get_children(self, group_path: str) -> list[dict[str, Any]]:
         with HDF_IO_LOCK:
             self._ensure()
@@ -54,19 +103,16 @@ class HdfManager:
             for name in grp:
                 obj = grp[name]
                 full_path = f"{group_path}/{name}" if group_path else name
+                if self._is_deleted(full_path):
+                    continue
                 if isinstance(obj, h5py.Group):
                     items.append({"name": name, "path": full_path, "type": "group"})
                 elif isinstance(obj, h5py.Dataset):
                     items.append(
                         {
+                            **self.get_dataset_info(full_path),
                             "name": name,
-                            "path": full_path,
                             "type": "dataset",
-                            "shape": tuple(obj.shape),
-                            "dtype": str(obj.dtype),
-                            "dtype_obj": obj.dtype,
-                            "ndim": obj.ndim,
-                            "size": obj.size,
                         }
                     )
             items.sort(key=lambda x: (x["type"] != "group", x["name"].lower()))
@@ -79,20 +125,17 @@ class HdfManager:
             objects: list[dict[str, Any]] = []
 
             def visit(path: str, obj):
+                if self._is_deleted(path):
+                    return
                 name = path.rsplit("/", 1)[-1]
                 if isinstance(obj, h5py.Group):
                     objects.append({"name": name, "path": path, "type": "group"})
                 elif isinstance(obj, h5py.Dataset):
                     objects.append(
                         {
+                            **self.get_dataset_info(path),
                             "name": name,
-                            "path": path,
                             "type": "dataset",
-                            "shape": tuple(obj.shape),
-                            "dtype": str(obj.dtype),
-                            "dtype_obj": obj.dtype,
-                            "ndim": obj.ndim,
-                            "size": obj.size,
                         }
                     )
 
@@ -105,21 +148,27 @@ class HdfManager:
     def get_dataset_info(self, ds_path: str) -> dict[str, Any]:
         with HDF_IO_LOCK:
             self._ensure()
+            if self._is_deleted(ds_path):
+                raise KeyError(ds_path)
             ds = self._file[ds_path]
             if not isinstance(ds, h5py.Dataset):
                 raise TypeError(f"{ds_path} is not a dataset")
+            data = self._cache.get(ds_path)
+            shape = tuple(data.shape) if data is not None else tuple(ds.shape)
             return {
                 "path": ds_path,
-                "shape": tuple(ds.shape),
+                "shape": shape,
                 "dtype": str(ds.dtype),
                 "dtype_obj": ds.dtype,
                 "ndim": ds.ndim,
-                "size": ds.size,
+                "size": data.size if data is not None else ds.size,
             }
 
     def read_data(self, ds_path: str) -> np.ndarray:
         with HDF_IO_LOCK:
             self._ensure()
+            if self._is_deleted(ds_path):
+                raise KeyError(ds_path)
             if ds_path in self._cache:
                 return self._cache[ds_path]
             ds = self._file[ds_path]
@@ -161,7 +210,7 @@ class HdfManager:
 
     @property
     def has_dirty_data(self) -> bool:
-        return bool(self._dirty)
+        return bool(self._dirty or self._deleted)
 
     @property
     def dirty_datasets(self) -> set[str]:
@@ -182,19 +231,69 @@ class HdfManager:
                 self._save_as_new(target_path, to_save)
                 return
 
-            if not to_save:
+            if not to_save and not self._deleted:
                 return
 
-            for ds_path in to_save:
-                if ds_path not in self._cache:
-                    continue
-                try:
-                    ds = self._file[ds_path]
-                    ds[:] = self._cache[ds_path]
-                except Exception as e:
-                    raise RuntimeError(f"Failed to save {ds_path}: {e}")
-            self._file.flush()
+            self._write_changes(to_save)
             self._dirty.difference_update(to_save)
+            self._deleted.clear()
+
+    def _write_changes(self, to_save: set[str]):
+        for ds_path in sorted(to_save):
+            if ds_path not in self._cache or self._is_deleted(ds_path):
+                continue
+            try:
+                self._write_dataset(ds_path, self._cache[ds_path])
+            except Exception as e:
+                raise RuntimeError(f"Failed to save {ds_path}: {e}") from e
+        for path in sorted(self._deleted):
+            if path in self._file:
+                del self._file[path]
+        self._file.flush()
+
+    def _write_dataset(self, path: str, data: np.ndarray):
+        ds = self._file[path]
+        if ds.shape == data.shape:
+            ds[()] = data
+            return
+        if ds.chunks is not None and all(
+            limit is None or size <= limit for size, limit in zip(data.shape, ds.maxshape)
+        ):
+            ds.resize(data.shape)
+            ds[()] = data
+            return
+
+        # Fixed-size HDF5 Datasets must be replaced to change their shape.
+        # Create the replacement first so a creation failure leaves the original intact.
+        parent = ds.parent
+        name = path.rsplit("/", 1)[-1]
+        temporary_name = f".__hdfviewer_{uuid4().hex}"
+        options = {}
+        if ds.chunks is not None:
+            options.update(
+                chunks=tuple(
+                    min(chunk, max(1, size)) for chunk, size in zip(ds.chunks, data.shape)
+                ),
+                maxshape=ds.maxshape,
+                compression=ds.compression,
+                compression_opts=ds.compression_opts,
+                shuffle=ds.shuffle,
+                fletcher32=ds.fletcher32,
+                scaleoffset=ds.scaleoffset,
+            )
+        if ds.fillvalue is not None:
+            options["fillvalue"] = ds.fillvalue
+        try:
+            replacement = parent.create_dataset(
+                temporary_name, data=data, dtype=ds.dtype, **options
+            )
+            for key, value in ds.attrs.items():
+                replacement.attrs.create(key, value, dtype=ds.attrs.get_id(key).dtype)
+            del parent[name]
+            parent.move(temporary_name, name)
+        finally:
+            if temporary_name in parent:
+                del parent[temporary_name]
 
     def _save_as_new(self, target_path: str, to_save: set[str]):
         old_path = self._path
@@ -204,17 +303,11 @@ class HdfManager:
             shutil.copy2(old_path, target_path)
             self._file = h5py.File(target_path, "r+")
             self._path = target_path
-            for ds_path in to_save:
-                if ds_path not in self._cache:
-                    continue
-                try:
-                    ds = self._file[ds_path]
-                    ds[:] = self._cache[ds_path]
-                except KeyError:
-                    pass
-            self._file.flush()
+            self._write_changes(to_save)
             self._dirty.difference_update(to_save)
+            self._deleted.clear()
         except Exception:
+            self._file.close()
             self._file = h5py.File(old_path, "r+")
             self._path = old_path
             raise

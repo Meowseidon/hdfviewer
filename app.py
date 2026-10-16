@@ -38,6 +38,7 @@ class _SearchJob:
     datasets: tuple[DatasetMeta, ...] | None
     dirty_data: dict[str, object]
     cancel_event: threading.Event
+    deleted_paths: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -123,12 +124,20 @@ class App:
         left_frame = ttk.Frame(main_pw, width=300)
         left_label = ttk.Label(left_frame, text="HDF Structure", anchor="w", padding=(6, 2))
         left_label.pack(fill="x")
-        self.tree_panel = TreePanel(left_frame, on_dataset_select=self._on_dataset_selected)
+        self.tree_panel = TreePanel(
+            left_frame,
+            on_dataset_select=self._on_dataset_selected,
+            on_delete=self._delete_object,
+        )
         self.tree_panel.pack(fill="both", expand=True)
         main_pw.add(left_frame, weight=1)
 
         right_frame = ttk.Frame(main_pw)
-        self.table_panel = TablePanel(right_frame, on_data_modified=self._on_data_modified)
+        self.table_panel = TablePanel(
+            right_frame,
+            on_data_modified=self._on_data_modified,
+            on_structure_modified=self._on_structure_modified,
+        )
         self.table_panel.pack(fill="both", expand=True)
         main_pw.add(right_frame, weight=3)
 
@@ -201,6 +210,63 @@ class App:
     def _on_data_modified(self, ds_path: str):
         self.state.mark_dirty(ds_path)
         self._update_title()
+
+    def _on_structure_modified(self, ds_path: str):
+        self.tree_panel.load_hdf(self.hdf)
+        self.tree_panel.select_path(ds_path, notify=False)
+        if self._find_window is not None:
+            self._find_window.clear_results("Structure changed; run a new search.")
+        if self._statistics_window is not None:
+            self._statistics_window.show_stale()
+        self._update_statistics_menu_state()
+
+    def _delete_object(self, path: str, object_type: str):
+        if not self.hdf.is_open:
+            return
+        if self._has_background_task():
+            messagebox.showinfo(
+                "Delete",
+                "Wait for search or statistics to finish before deleting.",
+                parent=self.root,
+            )
+            return
+        path = path.strip("/")
+        if not path or object_type not in ("group", "dataset"):
+            return
+        kind = "Group" if object_type == "group" else "Dataset"
+        contents = (
+            "\nAll Groups and Datasets inside it will also be deleted." if kind == "Group" else ""
+        )
+        if not messagebox.askyesno(
+            f"Delete {kind}",
+            f"Delete {kind} '/{path}'?{contents}\n\n"
+            "This change will be written to the file when you Save.",
+            icon="warning",
+            default=messagebox.NO,
+            parent=self.root,
+        ):
+            return
+        try:
+            self.table_panel.sync_to_cache()
+            current = self.table_panel.current_dataset
+            if current == path or (current and current.startswith(path + "/")):
+                self.table_panel.clear()
+                self._current_ds_path = None
+            self.hdf.delete_object(path)
+            self.state.mark_dirty(path)
+            self.tree_panel.load_hdf(self.hdf)
+            current = self.table_panel.current_dataset
+            if current:
+                self.tree_panel.select_path(current, notify=False)
+            if self._find_window is not None:
+                self._find_window.clear_results("Structure changed; run a new search.")
+            if self._statistics_window is not None:
+                self._statistics_window.show_stale()
+            self._update_statistics_menu_state()
+            self._update_title()
+            self.status_label.config(text=f"Deleted {kind}: /{path} (unsaved)")
+        except Exception as exc:
+            messagebox.showerror("Delete Error", str(exc), parent=self.root)
 
     def _on_file_drop(self, event):
         raw = event.data
@@ -292,6 +358,7 @@ class App:
             datasets=datasets,
             dirty_data=dirty_data,
             cancel_event=threading.Event(),
+            deleted_paths=getattr(self.hdf, "deleted_paths", frozenset()),
         )
         if self._search_active is not None:
             self._search_active.cancel_event.set()
@@ -346,6 +413,14 @@ class App:
             datasets = job.datasets
             if datasets is None:
                 datasets = load_dataset_metadata(job.file_path)
+            datasets = tuple(
+                item
+                for item in datasets
+                if not any(
+                    item.path == deleted or item.path.startswith(deleted + "/")
+                    for deleted in job.deleted_paths
+                )
+            )
             summary = scan_datasets(
                 job.file_path,
                 datasets,

@@ -1,7 +1,7 @@
 import tkinter as tk
 from collections.abc import Callable
 from dataclasses import dataclass
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 import numpy as np
 import tksheet
@@ -16,6 +16,13 @@ EDITING_BLOCK_BINDINGS = (
     "paste",
     "delete",
     "undo",
+    "redo",
+    "delete_columns",
+    "delete_rows",
+    "insert_columns",
+    "insert_rows",
+    "column_drag_and_drop",
+    "row_drag_and_drop",
 )
 
 HIGHLIGHT_BACKGROUND = "#fff0a6"
@@ -51,9 +58,15 @@ def table_cells_for_statistics(data: np.ndarray, kind: str) -> list[tuple[int, i
 
 
 class TablePanel(ttk.Frame):
-    def __init__(self, parent, on_data_modified: Callable[[str], None] | None = None):
+    def __init__(
+        self,
+        parent,
+        on_data_modified: Callable[[str], None] | None = None,
+        on_structure_modified: Callable[[str], None] | None = None,
+    ):
         super().__init__(parent)
         self._on_data_modified = on_data_modified
+        self._on_structure_modified = on_structure_modified
         self._hdf = None
         self._current_ds_path: str | None = None
         self._current_info: dict | None = None
@@ -84,8 +97,8 @@ class TablePanel(ttk.Frame):
             theme="light_blue",
         )
         self._sheet.enable_bindings("all")
-        self._sheet.extra_bindings("modified", self._on_sheet_modified)
-        self._sheet.extra_bindings("<<Paste>>", self._on_sheet_paste)
+        self._sheet.bind("<<SheetModified>>", self._on_sheet_modified)
+        self._sheet.extra_bindings("begin_delete_columns", self._prepare_column_deletion)
         self._sheet.pack(fill="both", expand=True)
 
         self._status_bar = ttk.Label(self, anchor="w", padding=(6, 2))
@@ -313,6 +326,21 @@ class TablePanel(ttk.Frame):
     def _on_sheet_modified(self, event=None):
         if not self._modifications_enabled:
             return
+        columns = (event or {}).get("deleted", {}).get("columns", {})
+        if columns:
+            self._hdf.delete_columns(self._current_ds_path, list(columns))
+            self._current_info = self._hdf.get_dataset_info(self._current_ds_path)
+            self._modifications_enabled = False
+            try:
+                data = self._hdf.extract_2d_slice(self._current_ds_path, self.page_indices)
+                self._display_data(data, self._current_info)
+                # A structural edit affects every page; the sheet's page-only
+                # undo records cannot restore that Dataset operation safely.
+                self._sheet.reset_undos()
+            finally:
+                self._modifications_enabled = not self._editing_blocked
+            if self._on_structure_modified:
+                self._on_structure_modified(self._current_ds_path)
         self._dirty = True
         self._update_status()
         if self._highlight_kind is not None:
@@ -320,15 +348,16 @@ class TablePanel(ttk.Frame):
         if self._on_data_modified and self._current_ds_path:
             self._on_data_modified(self._current_ds_path)
 
-    def _on_sheet_paste(self, event=None):
-        if not self._modifications_enabled:
-            return
-        self._dirty = True
-        self._update_status()
-        if self._highlight_kind is not None:
-            self._refresh_current_highlight()
-        if self._on_data_modified and self._current_ds_path:
-            self._on_data_modified(self._current_ds_path)
+    def _prepare_column_deletion(self, event=None):
+        if not self._modifications_enabled or not self._current_ds_path:
+            raise RuntimeError("Dataset editing is disabled")
+        try:
+            self.sync_to_cache()
+            self._hdf.validate_column_deletion(self._current_ds_path)
+        except Exception as exc:
+            messagebox.showerror("Delete Columns", str(exc), parent=self)
+            # tksheet cancels its operation when a begin binding raises.
+            raise
 
     def set_editing_blocked(self, blocked: bool):
         blocked = bool(blocked)
