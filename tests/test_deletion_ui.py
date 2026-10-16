@@ -56,6 +56,8 @@ class DeletionUiTests(unittest.TestCase):
 
     def tearDown(self):
         self.app.root.update_idletasks()
+        for callback in self.app.root.tk.call("after", "info"):
+            self.app.root.tk.call("after", "cancel", callback)
         self.app.hdf.close()
         self.app.root.destroy()
         self.directory.cleanup()
@@ -176,6 +178,28 @@ class DeletionUiTests(unittest.TestCase):
             self.app._search_queue = unittest.mock.Mock()
             self.app._run_search_worker(job)
         self.assertEqual([item.path for item in scan.call_args.args[1]], ["group-other"])
+
+    def test_open_repair_closes_editor_before_reading_source(self):
+        self.app._on_dataset_selected("group/matrix")
+        self.app._file_generation = 1
+        with (
+            patch.object(self.app, "_cancel_background_tasks"),
+            patch("app.RepairWindow") as dialog,
+        ):
+            self.app._show_repair()
+        self.assertFalse(self.app.hdf.is_open)
+        self.assertIsNone(self.app.table_panel.current_dataset)
+        self.assertFalse(self.app.state.any_dirty())
+        self.assertEqual(dialog.call_args.kwargs["initial_source"], str(self.path))
+
+    def test_cancel_unsaved_changes_keeps_editor_open_instead_of_repairing(self):
+        with (
+            patch.object(self.app, "_check_dirty_before_action", return_value="cancel"),
+            patch("app.RepairWindow") as dialog,
+        ):
+            self.app._show_repair()
+        self.assertTrue(self.app.hdf.is_open)
+        dialog.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -239,6 +239,19 @@ class HdfManager:
             self._deleted.clear()
 
     def _write_changes(self, to_save: set[str]):
+        # Check deletion targets before writing any edits: recursively deleting
+        # a damaged Group can otherwise fail after modifying the source file.
+        for path in sorted(self._deleted):
+            try:
+                obj = self._file[path]
+                if isinstance(obj, h5py.Group):
+                    obj.visititems(lambda _name, _child: None)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Cannot delete /{path}: its structure is unreadable.\n"
+                    "Use File > Repair / Rebuild HDF and exclude this path.\n"
+                    f"No edits were written by this save attempt.\n\n{exc}"
+                ) from exc
         for ds_path in sorted(to_save):
             if ds_path not in self._cache or self._is_deleted(ds_path):
                 continue

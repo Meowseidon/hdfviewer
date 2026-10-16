@@ -11,6 +11,7 @@ from dataset_statistics import StatisticsCancelled, compute_statistics, validate
 from edit_state import EditState
 from find_window import FindWindow
 from hdf_io import HdfManager
+from repair_window import RepairWindow
 from search import (
     MAX_SEARCH_RESULTS,
     NAME_SEARCH,
@@ -97,6 +98,8 @@ class App:
         file_menu.add_command(label="Open", accelerator="Ctrl+O", command=self._open_file)
         file_menu.add_command(label="Save", accelerator="Ctrl+S", command=self._save)
         file_menu.add_command(label="Save As...", accelerator="Ctrl+Shift+S", command=self._save_as)
+        file_menu.add_separator()
+        file_menu.add_command(label="Repair / Rebuild HDF...", command=self._show_repair)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", accelerator="Alt+F4", command=self._on_close)
         menubar.add_cascade(label="File", menu=file_menu)
@@ -206,6 +209,33 @@ class App:
         self._current_ds_path = self.table_panel.current_dataset
         self._mark_statistics_stale_if_dataset_changed(previous_dataset)
         self._update_statistics_menu_state()
+
+    def _show_repair(self):
+        if self._has_background_task():
+            messagebox.showinfo(
+                "Repair / Rebuild",
+                "Wait for search or statistics to finish first.",
+                parent=self.root,
+            )
+            return
+        if self._check_dirty_before_action() == "cancel":
+            return
+        source = self.hdf.filepath or ""
+        self.table_panel.clear()
+        self._cancel_background_tasks()
+        self.hdf.close()
+        self.state = EditState()
+        self._current_ds_path = None
+        self._file_generation += 1
+        self.tree_panel.load_hdf(self.hdf)
+        if self._find_window is not None:
+            self._find_window.clear_results("File closed for repair; run a new search.")
+        if self._statistics_window is not None:
+            self._statistics_window.show_stale()
+        self._update_title()
+        self._update_statistics_menu_state()
+        self.status_label.config(text="Choose a file to repair / rebuild.")
+        RepairWindow(self.root, initial_source=source, on_open=self._open_file)
 
     def _on_data_modified(self, ds_path: str):
         self.state.mark_dirty(ds_path)
