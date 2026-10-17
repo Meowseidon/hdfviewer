@@ -757,6 +757,7 @@ class App:
             self.table_panel.sync_to_cache()
             dirty = self.state.dirty_datasets
             self.hdf.save(target_path=filepath, datasets=dirty)
+            self.state.open(self.hdf.filepath)
             self.state.mark_clean()
             self._update_title()
             self.status_label.config(text=f"Saved as: {filepath}")

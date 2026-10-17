@@ -406,3 +406,38 @@ class CrudRegressionTests(CrudFixture):
         self.select("small_int")
         self.assertEqual(self.sheet.get_sheet_data(), [[8, 9]])
         np.testing.assert_array_equal(self.persisted("small_int"), [[1, 2]])
+
+    def test_save_as_updates_document_identity(self):
+        self.select("group/matrix")
+        self.edit(0, 1, "99")
+        self.save(copy=True)
+        self.assertEqual(self.app.state.file, str(self.target.resolve()))
+        self.assertIn("copy.h5", self.app.root.title())
+
+    def test_subsequent_save_and_unsaved_prompt_target_the_copy(self):
+        self.select("group/matrix")
+        self.edit(0, 0, "99")
+        self.save(copy=True)
+        self.edit(0, 1, "88")
+        with patch("app.messagebox.askyesnocancel", return_value=None) as confirm:
+            self.assertEqual(self.app._check_dirty_before_action(), "cancel")
+        self.assertIn("copy.h5", confirm.call_args.args[1])
+        self.save()
+        expected = self.matrix.copy()
+        expected[0, :2] = [99, 88]
+        np.testing.assert_array_equal(self.persisted("group/matrix", copy=True), expected)
+        np.testing.assert_array_equal(self.persisted("group/matrix"), self.matrix)
+
+    def test_failed_save_as_keeps_source_identity_and_pending_edits(self):
+        self.select("group/matrix")
+        self.edit(0, 0, "99")
+        invalid_target = str(Path(self.directory) / "missing_directory" / "copy.h5")
+        with patch("app.filedialog.asksaveasfilename", return_value=invalid_target):
+            self.app._save_as()
+        self.assertTrue(self.errors.called)
+        self.assertEqual(self.app.state.file, str(self.path.resolve()))
+        self.assertEqual(self.app.hdf.filepath, str(self.path))
+        self.assertTrue(self.app.state.any_dirty())
+        self.errors.reset_mock()
+        self.save()
+        self.assertEqual(self.persisted("group/matrix")[0, 0], 99)
