@@ -303,6 +303,7 @@ class TablePanel(ttk.Frame):
         new_val = self._dim_indices[arr_idx] + delta
         if new_val < 0 or new_val > max_val:
             return
+        self.sync_to_cache()
         self._dim_indices[arr_idx] = new_val
         self._refresh_dim_labels()
         self._reload_current_slice()
@@ -394,6 +395,7 @@ class TablePanel(ttk.Frame):
 
         location = map_full_index_to_table(index)
         if info["ndim"] >= 3:
+            self.sync_to_cache()
             self._dim_indices = list(location.page_indices)
             self._build_dim_controls(info["shape"])
             self._reload_current_slice()
