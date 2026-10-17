@@ -441,3 +441,15 @@ class CrudRegressionTests(CrudFixture):
         self.errors.reset_mock()
         self.save()
         self.assertEqual(self.persisted("group/matrix")[0, 0], 99)
+
+    def test_insert_utf8_row_preserves_vlen_dtype_and_text(self):
+        self.select("utf8")
+        self.sheet.insert_rows([["新行", "value"]], idx=1, emit_event=True)
+        self.assertFalse(self.callbacks)
+        self.save()
+        np.testing.assert_array_equal(
+            self.persisted("utf8"), [[b"alpha", "中文".encode()], ["新行".encode(), b"value"]]
+        )
+        self.assertEqual(
+            h5py.check_string_dtype(self.app.hdf.read_data("utf8").dtype).encoding, "utf-8"
+        )

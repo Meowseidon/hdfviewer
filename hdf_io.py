@@ -123,6 +123,7 @@ class HdfManager:
                         np.take(data, range(position, data.shape[axis]), axis=axis),
                     ),
                     axis=axis,
+                    dtype=data.dtype,
                 )
             self._cache[path] = data
             self._dirty.add(path)
