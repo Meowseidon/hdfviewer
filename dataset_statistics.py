@@ -104,5 +104,7 @@ def current_page(data: np.ndarray, page_indices: Sequence[int]) -> np.ndarray:
         return array
     if len(page_indices) != array.ndim - 2:
         raise ValueError(f"Expected {array.ndim - 2} page indices, got {len(page_indices)}")
+    if any(size == 0 for size in array.shape[2:]):
+        return np.empty((0, 0), dtype=array.dtype)
     index = (slice(None), slice(None), *tuple(page_indices))
     return array[index]

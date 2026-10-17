@@ -296,7 +296,7 @@ class TablePanel(ttk.Frame):
             )
             btn_prev.pack(side="left", padx=1)
 
-            sv = tk.StringVar(value=str(self._dim_indices[dim_idx - 2]))
+            sv = tk.StringVar(value=str(self._dim_indices[dim_idx - 2]) if dim_size else "—")
             lbl = ttk.Label(
                 sub, textvariable=sv, width=5, anchor="center", font=("TkDefaultFont", 10, "bold")
             )
@@ -306,11 +306,16 @@ class TablePanel(ttk.Frame):
                 sub, text="▶", width=3, command=lambda d=dim_idx: self._dim_step(d, 1)
             )
             btn_next.pack(side="left", padx=1)
+            if any(size == 0 for size in shape[2:]):
+                btn_prev.configure(state="disabled")
+                btn_next.configure(state="disabled")
 
             self._dim_label_refs.append((sv, dim_idx))
 
     def _dim_step(self, dim_idx: int, delta: int):
         if not self._current_info:
+            return
+        if any(size == 0 for size in self._current_info["shape"][2:]):
             return
         arr_idx = dim_idx - 2
         max_val = self._current_info["shape"][dim_idx] - 1
@@ -337,7 +342,7 @@ class TablePanel(ttk.Frame):
             data = self._hdf.extract_2d_slice(self._current_ds_path, tuple(self._dim_indices))
             self._display_data(data, self._current_info)
         finally:
-            self._modifications_enabled = not self._editing_blocked
+            self._apply_editing_state()
 
     def _on_sheet_modified(self, event=None):
         if not self._modifications_enabled:
@@ -407,9 +412,12 @@ class TablePanel(ttk.Frame):
             self._apply_editing_state()
 
     def _apply_editing_state(self):
-        editable = bool(self._current_ds_path) and not (
-            getattr(self, "_current_info", None) or {}
-        ).get("is_null")
+        info = getattr(self, "_current_info", None) or {}
+        editable = (
+            bool(self._current_ds_path)
+            and not info.get("is_null")
+            and all(size > 0 for size in (info.get("shape") or ())[2:])
+        )
         if self._editing_blocked or not editable:
             self._modifications_enabled = False
             self._sheet.disable_bindings(*EDITING_BLOCK_BINDINGS)

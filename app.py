@@ -162,7 +162,10 @@ class App:
         self._statistics_menu.entryconfigure(
             self._current_page_menu_index,
             state="normal"
-            if has_dataset and current_info["ndim"] >= 3 and not busy
+            if has_dataset
+            and current_info["ndim"] >= 3
+            and all(size > 0 for size in current_info["shape"][2:])
+            and not busy
             else "disabled",
         )
         self._statistics_menu.entryconfigure(
@@ -578,6 +581,9 @@ class App:
             return
         if scope == "Current Page" and info["ndim"] < 3:
             window.show_error("Current Page is only available for ndim >= 3 datasets.")
+            return
+        if scope == "Current Page" and any(size == 0 for size in info["shape"][2:]):
+            window.show_error("This Dataset has no pages because a page dimension is empty.")
             return
 
         try:

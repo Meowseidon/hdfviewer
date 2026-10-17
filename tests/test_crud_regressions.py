@@ -326,3 +326,37 @@ class CrudRegressionTests(CrudFixture):
         self.assertTrue(any(r.object_path == "group/matrix" for r in results))
         self.assertFalse(any(r.object_path == "null" for r in results))
         self.assertFalse(self.callbacks)
+
+    def test_empty_page_dimension_can_be_shown(self):
+        self.app.hdf._file.create_dataset("empty", shape=(2, 3, 0), dtype=np.int64)
+        self.select("empty")
+        self.assertEqual(self.sheet.get_sheet_data(), [])
+
+    def test_empty_two_dimensional_dataset_can_be_shown(self):
+        self.app.hdf._file.create_dataset("empty", shape=(0, 4), dtype=np.int64)
+        self.select("empty")
+        self.assertEqual(self.panel.current_info["shape"], (0, 4))
+
+    def test_empty_page_axes_disable_editing_and_page_statistics(self):
+        self.app.hdf._file.create_dataset("empty_4d", shape=(2, 3, 4, 0), dtype=np.int64)
+        self.select("empty_4d")
+        self.assertEqual(self.sheet.get_sheet_data(), [])
+        self.assertFalse(self.panel._modifications_enabled)
+        self.panel._dim_step(2, 1)
+        self.assertEqual(self.panel.page_indices, (0, 0))
+        self.assertFalse(self.panel.navigate_to_index("empty_4d", (0, 0, 0, 0)))
+        self.assertEqual(
+            self.app._statistics_menu.entrycget(self.app._current_page_menu_index, "state"),
+            "disabled",
+        )
+        self.assertEqual(
+            self.app._statistics_menu.entrycget(self.app._entire_dataset_menu_index, "state"),
+            "normal",
+        )
+        self.app._start_statistics("Current Page")
+        self.assertIsNone(self.app._statistics_active)
+        self.assertIn("no pages", self.app._statistics_window.status_label.cget("text"))
+        self.select("group/matrix")
+        self.assertTrue(self.panel._modifications_enabled)
+        self.assertFalse(self.app.state.any_dirty())
+        self.assertEqual(self.persisted("empty_4d").shape, (2, 3, 4, 0))
