@@ -18,6 +18,20 @@ python main.py
 
 程序以读写模式打开源文件。`Save` 会修改原文件；需要保留原始数据时，请使用 `Save As...`。
 
+## 默认 .hdf 打开方式（Windows）
+
+打开 `File > .hdf Default Application...`，可以查看当前默认程序，并备份、切换或恢复 `.hdf` 的打开方式。
+
+- `Back Up Current`：记录当前默认程序的名称、ProgID、可执行文件和打开命令。备份保存在 `%LOCALAPPDATA%\hdfviewer\hdf-association.json`；覆盖已有备份前会确认。
+- `Set hdfviewer as Default...`：首次操作自动备份原程序，之后重复操作保留该备份；将 hdfviewer 注册为当前用户的候选应用，并打开 Windows 默认应用设置。选择 `.hdf`，将其设为 hdfviewer；若系统只打开设置首页，请在默认应用中搜索 `.hdf`。
+- `Restore Saved Default...`：显示备份中的原程序并打开 Windows 设置，手动将 `.hdf` 切回该程序。返回窗口点击 `Refresh`，程序会重新查询实际关联；只有与目标一致时才显示验证成功。取消系统设置不会被视为成功。
+
+Windows 10/11 要求默认应用切换在系统界面确认，因此此功能不提供静默强制覆盖，也不回写 `UserChoice` 或备份的保护哈希。备份用于识别和核验原程序；若原程序已卸载，需要先重装。原先未设置默认程序的状态可以记录，但无法通过此功能自动恢复为“未关联”。
+
+源码运行时会使用 Windows 自带的 .NET Framework 编译器生成小型启动器 `build\association\hdfviewer.exe`，并将其注册为候选应用。启动器调用当前 Python 环境的 `pythonw.exe` 和本项目的 `main.py`，不打包 Python 或数据依赖；若编译器不可用，会提示使用打包版。打包版直接注册自身的 `hdfviewer.exe`。
+
+在候选列表中选择 **hdfviewer**，不要选择 **Python**；直接选择 `pythonw.exe` 会丢失 `main.py` 参数，导致双击 HDF 文件无法启动查看器。若需要浏览 EXE，源码版选择上述 `build\association\hdfviewer.exe`。移动源码目录、虚拟环境或打包后的 EXE 后，需要从新位置重新执行设置操作。注册只针对 `.hdf`（包括 `.HDF`），不改动 `.h5` / `.hdf5`；无需管理员权限。
+
 ## 删除
 
 - 表格行头 / 列头菜单支持插入行列，Dataset 的形状随之更新。多维 Dataset 会在所有切片上插入相同行列，新位置先填空值（数值为零），当前页可以继续编辑。结构修改会清空表格撤销记录。

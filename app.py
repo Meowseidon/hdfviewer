@@ -7,6 +7,7 @@ from tkinter import filedialog, messagebox, ttk
 import tkinterdnd2
 from tkinterdnd2 import TkinterDnD
 
+from association_window import AssociationWindow
 from dataset_statistics import StatisticsCancelled, compute_statistics, validate_statistics_dtype
 from edit_state import EditState
 from find_window import FindWindow
@@ -100,6 +101,7 @@ class App:
         file_menu.add_command(label="Save As...", accelerator="Ctrl+Shift+S", command=self._save_as)
         file_menu.add_separator()
         file_menu.add_command(label="Repair / Rebuild HDF...", command=self._show_repair)
+        file_menu.add_command(label=".hdf Default Application...", command=self._show_association)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", accelerator="Alt+F4", command=self._on_close)
         menubar.add_cascade(label="File", menu=file_menu)
@@ -119,6 +121,12 @@ class App:
         self._entire_dataset_menu_index = self._statistics_menu.index("end")
         menubar.add_cascade(label="Statistics", menu=self._statistics_menu)
         self.root.config(menu=menubar)
+
+    def _show_association(self):
+        try:
+            AssociationWindow(self.root)
+        except OSError as error:
+            messagebox.showerror(".hdf Default Application", str(error), parent=self.root)
 
     def _build_main_area(self):
         main_pw = ttk.PanedWindow(self.root, orient="horizontal")
