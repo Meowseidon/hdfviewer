@@ -60,3 +60,31 @@ class CrudRegressionTests(CrudFixture):
         np.testing.assert_array_equal(
             self.persisted("group/matrix"), np.vstack((self.matrix, [90, 91, 92, 93]))
         )
+
+    def test_delete_row_changes_persisted_shape(self):
+        self.select("group/matrix")
+        self.sheet.delete_rows([1], emit_event=True)
+        self.save()
+        np.testing.assert_array_equal(self.persisted("group/matrix"), self.matrix[[0, 2]])
+
+    def test_delete_all_rows_saves_empty_dataset(self):
+        self.select("group/matrix")
+        self.sheet.delete_rows([0, 1, 2], emit_event=True)
+        self.save()
+        self.assertEqual(self.persisted("group/matrix").shape, (0, 4))
+
+    def test_delete_volume_row_preserves_all_pages_and_pending_edit(self):
+        self.select("group/volume")
+        self.panel._dim_step(2, 2)
+        self.edit(1, 0, "99")
+        self.sheet.delete_rows([0], emit_event=True)
+        self.save()
+        expected = self.volume.copy()
+        expected[1, 0, 2] = 99
+        np.testing.assert_array_equal(self.persisted("group/volume"), expected[[1], :, :])
+
+    def test_delete_all_vector_rows_is_persisted(self):
+        self.select("vector")
+        self.sheet.delete_rows([0, 1, 2], emit_event=True)
+        self.save()
+        self.assertEqual(self.persisted("vector").shape, (0,))

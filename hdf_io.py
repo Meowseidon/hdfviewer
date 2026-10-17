@@ -72,12 +72,15 @@ class HdfManager:
                     self._dirty.discard(cached_path)
 
     def delete_columns(self, path: str, columns: list[int]):
+        self.delete_entries(path, 1, columns)
+
+    def delete_entries(self, path: str, axis: int, positions: list[int]):
         with HDF_IO_LOCK:
-            self.validate_column_deletion(path)
+            self.validate_structure_edit(path, axis)
             data = self.read_data(path)
-            if not columns or any(column < 0 or column >= data.shape[1] for column in columns):
-                raise ValueError("Invalid column selection")
-            self._cache[path] = np.delete(data, sorted(set(columns)), axis=1)
+            if not positions or any(index < 0 or index >= data.shape[axis] for index in positions):
+                raise ValueError("Invalid row/column selection")
+            self._cache[path] = np.delete(data, sorted(set(positions)), axis=axis)
             self._dirty.add(path)
 
     def validate_column_deletion(self, path: str):
