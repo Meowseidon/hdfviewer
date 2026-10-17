@@ -1,3 +1,4 @@
+import h5py
 import numpy as np
 from crud_support import CrudFixture
 
@@ -88,3 +89,26 @@ class CrudRegressionTests(CrudFixture):
         self.sheet.delete_rows([0, 1, 2], emit_event=True)
         self.save()
         self.assertEqual(self.persisted("vector").shape, (0,))
+
+    def test_edit_preserves_unmodified_large_integer(self):
+        self.select("large_int")
+        self.edit(0, 1, "99")
+        self.save()
+        np.testing.assert_array_equal(self.persisted("large_int"), [[2**53 + 1, 99]])
+
+    def test_edit_preserves_unmodified_nonfinite_floats(self):
+        self.select("floats")
+        self.edit(0, 3, "99.5")
+        self.save()
+        np.testing.assert_array_equal(self.persisted("floats"), [[np.nan, np.inf, -np.inf, 99.5]])
+
+    def test_native_integer_limits_survive_edit_and_save_as(self):
+        values = np.array([[0, np.iinfo(np.uint64).max, 3]], dtype=np.uint64)
+        self.app.hdf._file.create_dataset("unsigned", data=values)
+        self.select("unsigned")
+        self.edit(0, 2, "99")
+        self.save(copy=True)
+        values[0, 2] = 99
+        np.testing.assert_array_equal(self.persisted("unsigned", copy=True), values)
+        with h5py.File(self.target, "r") as f:
+            self.assertEqual(f["unsigned"].dtype, np.dtype(np.uint64))

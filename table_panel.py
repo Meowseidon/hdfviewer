@@ -489,13 +489,9 @@ class TablePanel(ttk.Frame):
                 return 0
         if val is None:
             return 0
-        try:
-            f = float(val)
-            if np.isnan(f) or np.isinf(f):
-                return 0
-            return f
-        except (ValueError, TypeError):
-            return 0
+        # Native values already carry their integer precision and IEEE values.
+        # Converting every unchanged cell through float loses both guarantees.
+        return val
 
     def _update_status(self):
         if not self._current_info:
