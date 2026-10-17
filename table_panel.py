@@ -132,9 +132,10 @@ class TablePanel(ttk.Frame):
             return
 
         normalized_path = ds_path.strip("/")
+        if not self._try_sync_to_cache():
+            return
         if self._current_ds_path != normalized_path:
             self.clear_highlight()
-        self.sync_to_cache()
         self._modifications_enabled = False
 
         self._current_ds_path = normalized_path
@@ -213,7 +214,11 @@ class TablePanel(ttk.Frame):
             return
         data = self._hdf.extract_2d_slice(self._current_ds_path, self.page_indices)
         if self._dirty:
-            data = self._data_with_current_sheet_values(data)
+            try:
+                data = self._data_with_current_sheet_values(data)
+            except (ValueError, TypeError, OverflowError):
+                self._clear_sheet_highlight()
+                return
         self._refresh_highlight(data)
 
     def _data_with_current_sheet_values(self, data: np.ndarray) -> np.ndarray:
@@ -307,7 +312,8 @@ class TablePanel(ttk.Frame):
         new_val = self._dim_indices[arr_idx] + delta
         if new_val < 0 or new_val > max_val:
             return
-        self.sync_to_cache()
+        if not self._try_sync_to_cache():
+            return
         self._dim_indices[arr_idx] = new_val
         self._refresh_dim_labels()
         self._reload_current_slice()
@@ -407,6 +413,17 @@ class TablePanel(ttk.Frame):
         self._sheet.close_text_editor(set_data=True)
         self._sync_to_cache()
 
+    def discard_pending_edits(self):
+        self._dirty = False
+
+    def _try_sync_to_cache(self) -> bool:
+        try:
+            self.sync_to_cache()
+        except (ValueError, TypeError, OverflowError) as exc:
+            messagebox.showerror("Invalid Cell Value", str(exc), parent=self)
+            return False
+        return True
+
     def navigate_to_index(self, ds_path: str, full_index: tuple[int, ...]) -> bool:
         if self._hdf is None or not self._hdf.is_open:
             return False
@@ -425,7 +442,8 @@ class TablePanel(ttk.Frame):
 
         location = map_full_index_to_table(index)
         if info["ndim"] >= 3:
-            self.sync_to_cache()
+            if not self._try_sync_to_cache():
+                return False
             self._dim_indices = list(location.page_indices)
             self._build_dim_controls(info["shape"])
             self._reload_current_slice()
@@ -446,17 +464,20 @@ class TablePanel(ttk.Frame):
 
         info = self._current_info
         ndim = info["ndim"]
-        shape = info["shape"]
         full_data = self._hdf.read_data(info["path"])
 
         if ndim <= 2:
-            self._paste_2d_into(full_data, sheet_data, shape)
+            target = full_data
         else:
             idx = [slice(None), slice(None)]
             for d in range(2, ndim):
                 idx.append(self._dim_indices[d - 2])
-            slice_view = full_data[tuple(idx)]
-            self._paste_2d_into(slice_view, sheet_data, slice_view.shape)
+            target = full_data[tuple(idx)]
+
+        # Validate the entire displayed page before changing any cached values.
+        candidate = target.copy()
+        self._paste_2d_into(candidate, sheet_data, candidate.shape)
+        target[...] = candidate
 
         self._dirty = False
 
@@ -506,21 +527,37 @@ class TablePanel(ttk.Frame):
                 raise ValueError("Variable-length HDF strings cannot contain NUL characters")
             return encoded
         if np.issubdtype(dtype, np.bytes_):
-            if isinstance(val, bytes):
-                return val
-            return str(val).encode("utf-8", errors="replace")
+            encoded = val if isinstance(val, bytes) else str(val).encode("utf-8")
+            if len(encoded) > dtype.itemsize:
+                raise ValueError(
+                    f"String exceeds the Dataset's {dtype.itemsize}-byte cell capacity"
+                )
+            return encoded
         if np.issubdtype(dtype, np.str_):
-            return str(val)
-        if isinstance(val, str):
-            try:
-                return float(val) if np.issubdtype(dtype, np.floating) else int(val)
-            except ValueError:
-                return 0
-        if val is None:
+            text = str(val)
+            if len(text) > dtype.itemsize // 4:
+                raise ValueError("String exceeds the Dataset's cell capacity")
+            return text
+        if val is None or (isinstance(val, str) and not val.strip()):
             return 0
-        # Native values already carry their integer precision and IEEE values.
-        # Converting every unchanged cell through float loses both guarantees.
-        return val
+        if dtype.kind in "iu":
+            value = int(val)
+            if not isinstance(val, str) and val != value:
+                raise ValueError("Integer cells require a whole number")
+            bounds = np.iinfo(dtype)
+            if not bounds.min <= value <= bounds.max:
+                raise ValueError(f"Value {value} is outside the range of {dtype}")
+            return value
+        if dtype.kind in "fc":
+            try:
+                with np.errstate(over="raise", invalid="raise"):
+                    value = dtype.type(val)
+            except FloatingPointError as exc:
+                raise ValueError(f"Value is outside the range of {dtype}") from exc
+            if isinstance(val, str) and np.isinf(value) and "inf" not in val.casefold():
+                raise ValueError(f"Value is outside the range of {dtype}")
+            return value
+        raise ValueError(f"Editing cells with dtype {dtype} is unsupported")
 
     def _update_status(self):
         if not self._current_info:

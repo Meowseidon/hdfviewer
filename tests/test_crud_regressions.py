@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import h5py
 import numpy as np
 from crud_support import CrudFixture
@@ -166,3 +168,87 @@ class CrudRegressionTests(CrudFixture):
         np.testing.assert_array_equal(
             self.persisted("boolean_text", copy=True), [[True, False, True, False]]
         )
+
+    def test_invalid_numeric_input_is_rejected(self):
+        self.select("group/matrix")
+        self.edit(0, 1, "not-a-number")
+        self.app._save()
+        self.assertEqual(
+            self.persisted("group/matrix")[0, 1],
+            1,
+            "Invalid input must not silently replace source data with zero",
+        )
+        self.assertTrue(self.app.state.any_dirty() or self.errors.called)
+
+    def test_integer_overflow_reports_error_instead_of_escaping_save(self):
+        self.select("small_int")
+        self.edit(0, 1, "999")
+        self.app._save()
+        self.assertTrue(self.errors.called)
+        np.testing.assert_array_equal(self.persisted("small_int"), [[1, 2]])
+
+    def test_invalid_last_cell_does_not_partially_update_cache(self):
+        self.select("group/matrix")
+        self.edit(0, 0, "99")
+        self.edit(2, 3, "invalid")
+        self.app._save()
+        self.assertTrue(self.errors.called)
+        self.assertTrue(self.app.state.any_dirty())
+        np.testing.assert_array_equal(self.app.hdf.read_data("group/matrix"), self.matrix)
+        np.testing.assert_array_equal(self.persisted("group/matrix"), self.matrix)
+        self.errors.reset_mock()
+        self.edit(2, 3, "77")
+        self.save()
+        expected = self.matrix.copy()
+        expected[0, 0] = 99
+        expected[2, 3] = 77
+        np.testing.assert_array_equal(self.persisted("group/matrix"), expected)
+
+    def test_invalid_input_blocks_save_as_and_can_be_discarded(self):
+        self.select("small_int")
+        self.edit(0, 0, "999")
+        with patch("app.filedialog.asksaveasfilename", return_value=str(self.target)):
+            self.app._save_as()
+        self.assertTrue(self.errors.called)
+        self.assertFalse(self.target.exists())
+        with patch("app.messagebox.askyesnocancel", return_value=True):
+            self.assertEqual(self.app._check_dirty_before_action(), "cancel")
+        with patch("app.messagebox.askyesnocancel", return_value=False):
+            self.assertEqual(self.app._check_dirty_before_action(), "proceed")
+        np.testing.assert_array_equal(self.persisted("small_int"), [[1, 2]])
+
+    def test_invalid_highlighted_input_reports_save_error_without_callback_error(self):
+        self.select("group/matrix")
+        self.panel.set_highlight_kind("Positive")
+        self.edit(0, 0, "invalid")
+        self.app._save()
+        self.assertTrue(self.errors.called)
+        self.assertFalse(self.callbacks)
+        np.testing.assert_array_equal(self.persisted("group/matrix"), self.matrix)
+
+    def test_string_overflow_and_invalid_bool_are_rejected(self):
+        self.select("fixed_bytes")
+        self.edit(0, 1, "exceeds-capacity")
+        self.app._save()
+        self.assertTrue(self.errors.called)
+        np.testing.assert_array_equal(self.persisted("fixed_bytes"), [[b"alpha", b"beta"]])
+        self.edit(0, 1, "beta")
+        self.panel.sync_to_cache()
+        self.errors.reset_mock()
+        self.select("bools")
+        self.edit(0, 0, "truthy")
+        self.app._save()
+        self.assertTrue(self.errors.called)
+        np.testing.assert_array_equal(self.persisted("bools"), [[False, False]])
+
+    def test_invalid_value_keeps_current_page_and_dataset(self):
+        self.select("group/volume")
+        self.edit(0, 0, "invalid")
+        self.panel._dim_step(2, 1)
+        self.assertEqual(self.panel.page_indices, (0,))
+        self.assertFalse(self.panel.navigate_to_index("group/volume", (0, 0, 2)))
+        self.select("other")
+        self.assertEqual(self.panel.current_dataset, "group/volume")
+        self.assertTrue(self.errors.called)
+        self.assertFalse(self.callbacks)
+        np.testing.assert_array_equal(self.app.hdf.read_data("group/volume"), self.volume)

@@ -721,11 +721,11 @@ class App:
     def _save(self):
         if not self.hdf.is_open:
             return
-        self.table_panel.sync_to_cache()
-        if not self.state.any_dirty():
-            self.status_label.config(text="Nothing to save")
-            return
         try:
+            self.table_panel.sync_to_cache()
+            if not self.state.any_dirty():
+                self.status_label.config(text="Nothing to save")
+                return
             dirty = self.state.dirty_datasets
             self.hdf.save(datasets=dirty)
             self.state.mark_clean()
@@ -744,8 +744,8 @@ class App:
         )
         if not filepath:
             return
-        self.table_panel.sync_to_cache()
         try:
+            self.table_panel.sync_to_cache()
             dirty = self.state.dirty_datasets
             self.hdf.save(target_path=filepath, datasets=dirty)
             self.state.mark_clean()
@@ -765,7 +765,12 @@ class App:
             self.root.destroy()
 
     def _check_dirty_before_action(self) -> str:
-        self.table_panel.sync_to_cache()
+        try:
+            self.table_panel.sync_to_cache()
+        except (ValueError, TypeError, OverflowError):
+            # Invalid text remains editable. The user may still discard it;
+            # choosing Save below retries validation and keeps the document open.
+            pass
         if not self.state.any_dirty():
             return "proceed"
         result = messagebox.askyesnocancel(
@@ -777,12 +782,15 @@ class App:
             return "cancel"
         if result:
             try:
+                self.table_panel.sync_to_cache()
                 dirty = self.state.dirty_datasets
                 self.hdf.save(datasets=dirty)
                 self.state.mark_clean()
             except Exception as e:
                 messagebox.showerror("Save Error", str(e))
                 return "cancel"
+        else:
+            self.table_panel.discard_pending_edits()
         return "proceed"
 
     def _update_title(self):
