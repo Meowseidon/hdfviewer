@@ -11,6 +11,18 @@ from dataset_statistics import current_page
 HDF_IO_LOCK = RLock()
 
 
+def _has_reference_dtype(dtype: np.dtype) -> bool:
+    dtype = np.dtype(dtype)
+    if h5py.check_dtype(ref=dtype) is not None:
+        return True
+    if dtype.fields:
+        return any(_has_reference_dtype(field[0]) for field in dtype.fields.values())
+    if dtype.subdtype:
+        return _has_reference_dtype(dtype.subdtype[0])
+    vlen = h5py.check_dtype(vlen=dtype)
+    return vlen not in (None, str, bytes) and _has_reference_dtype(np.dtype(vlen))
+
+
 class HdfManager:
     def __init__(self):
         self._file: h5py.File | None = None
@@ -120,6 +132,22 @@ class HdfManager:
                 raise ValueError(
                     "Structural editing is unsupported for virtual, external, or multiply linked Datasets"
                 )
+            self._validate_reference_free_structure()
+
+    def _validate_reference_free_structure(self):
+        # HDF5 does not expose an index of incoming references. Metadata-only
+        # rejection also covers region selections and dimension-scale attributes.
+        def check(path, obj):
+            if isinstance(obj, h5py.Dataset) and _has_reference_dtype(obj.dtype):
+                raise ValueError(f"Structural editing is blocked by references in /{path}")
+            for key in obj.attrs:
+                if _has_reference_dtype(obj.attrs.get_id(key).dtype):
+                    raise ValueError(
+                        f"Structural editing is blocked by references in /{path} attribute '{key}'"
+                    )
+
+        check("", self._file)
+        self._file.visititems(check)
 
     @property
     def deleted_paths(self) -> frozenset[str]:
@@ -257,6 +285,12 @@ class HdfManager:
         with HDF_IO_LOCK:
             self._ensure()
             to_save = set(datasets) if datasets is not None else set(self._dirty)
+            # Recheck before any write or Save As copy: reference metadata may
+            # have changed after the structural edit was staged.
+            for path in to_save:
+                if path in self._cache and not self._is_deleted(path):
+                    if self._file[path].shape != self._cache[path].shape:
+                        self._validate_reference_free_structure()
             if target_path and target_path != self._path:
                 self._save_as_new(target_path, to_save)
                 return

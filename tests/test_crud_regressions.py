@@ -252,3 +252,50 @@ class CrudRegressionTests(CrudFixture):
         self.assertTrue(self.errors.called)
         self.assertFalse(self.callbacks)
         np.testing.assert_array_equal(self.app.hdf.read_data("group/volume"), self.volume)
+
+    def test_referenced_dataset_structure_is_rejected_before_changes(self):
+        f = self.app.hdf._file
+        f.create_dataset("reference", data=np.array([f["group/matrix"].ref], dtype=h5py.ref_dtype))
+        self.select("group/matrix")
+        self.sheet.delete_columns([1], emit_event=True)
+        self.assertTrue(self.errors.called)
+        self.assertFalse(self.app.state.any_dirty())
+        np.testing.assert_array_equal(self.sheet.get_sheet_data(), self.matrix)
+        for axis in (0, 1):
+            with self.assertRaisesRegex(ValueError, "references"):
+                self.app.hdf.insert_entries("group/matrix", axis, [1])
+            with self.assertRaisesRegex(ValueError, "references"):
+                self.app.hdf.delete_entries("group/matrix", axis, [1])
+        self.app.hdf.close()
+        with h5py.File(self.path, "r") as persisted:
+            referred = persisted[persisted["reference"][0]]
+            self.assertEqual(referred.name, "/group/matrix")
+            np.testing.assert_array_equal(referred[()], self.matrix)
+
+    def test_root_region_reference_attribute_blocks_structure_only(self):
+        f = self.app.hdf._file
+        f.attrs["selection"] = f["group/matrix"].regionref[:2, :2]
+        with self.assertRaisesRegex(ValueError, "references"):
+            self.app.hdf.delete_columns("group/matrix", [0])
+        self.select("group/matrix")
+        self.edit(0, 0, "99")
+        self.save()
+        self.assertEqual(self.persisted("group/matrix")[0, 0], 99)
+
+    def test_reference_added_after_staging_prevents_all_save_writes(self):
+        self.select("group/matrix")
+        self.sheet.delete_columns([1], emit_event=True)
+        self.select("other")
+        self.edit(0, 0, "99")
+        f = self.app.hdf._file
+        f.create_dataset("reference", data=np.array([f["group/matrix"].ref], dtype=h5py.ref_dtype))
+        self.app._save()
+        self.assertTrue(self.errors.called)
+        self.assertTrue(self.app.state.any_dirty())
+        np.testing.assert_array_equal(self.persisted("group/matrix"), self.matrix)
+        self.assertEqual(self.persisted("other")[0, 0], 50)
+        self.errors.reset_mock()
+        with patch("app.filedialog.asksaveasfilename", return_value=str(self.target)):
+            self.app._save_as()
+        self.assertTrue(self.errors.called)
+        self.assertFalse(self.target.exists())
