@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from tkinter import messagebox, ttk
 
+import h5py
 import numpy as np
 import tksheet
 
@@ -161,7 +162,7 @@ class TablePanel(ttk.Frame):
         self._clear_sheet_highlight(redraw=False)
         self._sheet.set_sheet_data([])
         if data.ndim == 0:
-            self._sheet.set_sheet_data([[str(data.item())]])
+            self._sheet.set_sheet_data([[self._fmt(data.item())]])
         elif data.ndim == 1:
             if self._is_str_dtype(data.dtype):
                 rows = [[self._fmt(v)] for v in data]
@@ -183,7 +184,7 @@ class TablePanel(ttk.Frame):
         )
 
     def _is_str_dtype(self, dtype) -> bool:
-        return np.issubdtype(dtype, np.str_) or np.issubdtype(dtype, np.bytes_)
+        return np.issubdtype(dtype, np.str_) or h5py.check_string_dtype(dtype) is not None
 
     @staticmethod
     def _fmt(v):
@@ -461,23 +462,39 @@ class TablePanel(ttk.Frame):
 
     def _paste_2d_into(self, target: np.ndarray, sheet_rows: list, target_shape: tuple):
         if target.ndim == 0:
-            target[()] = self._to_native(sheet_rows[0][0], target.dtype)
+            target[()] = self._cell_to_native(sheet_rows[0][0], target[()], target.dtype)
         elif target.ndim >= 2:
             nrows = min(len(sheet_rows), target_shape[0])
             for r in range(nrows):
                 row = sheet_rows[r]
                 ncols = min(len(row), target_shape[1])
                 for c in range(ncols):
-                    val = self._to_native(row[c], target.dtype)
+                    val = self._cell_to_native(row[c], target[r, c], target.dtype)
                     target[r, c] = val
         elif target.ndim == 1:
             n = min(len(sheet_rows), target_shape[0])
             for r in range(n):
                 row = sheet_rows[r]
-                val = self._to_native(row[0] if row else 0, target.dtype)
+                val = self._cell_to_native(row[0] if row else 0, target[r], target.dtype)
                 target[r] = val
 
+    def _cell_to_native(self, value, original, dtype):
+        # Display may replace invalid UTF-8 bytes. An untouched display string
+        # must retain its original bytes rather than saving that replacement.
+        if self._is_str_dtype(dtype) and value == self._fmt(original):
+            return original
+        return self._to_native(value, dtype)
+
     def _to_native(self, val, dtype):
+        string_info = h5py.check_string_dtype(dtype)
+        if string_info is not None and dtype.kind == "O":
+            if val is None:
+                return b""
+            encoded = val if isinstance(val, bytes) else str(val).encode(string_info.encoding)
+            encoded.decode(string_info.encoding)
+            if b"\x00" in encoded:
+                raise ValueError("Variable-length HDF strings cannot contain NUL characters")
+            return encoded
         if np.issubdtype(dtype, np.bytes_):
             if isinstance(val, bytes):
                 return val

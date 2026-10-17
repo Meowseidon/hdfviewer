@@ -118,3 +118,35 @@ class CrudRegressionTests(CrudFixture):
         self.edit(0, 0, "99")
         self.save()
         self.assertEqual(self.persisted("scalar"), 99)
+
+    def test_utf8_string_edit_preserves_other_cells(self):
+        self.select("utf8")
+        self.edit(0, 1, "新值")
+        self.save()
+        np.testing.assert_array_equal(self.persisted("utf8"), [[b"alpha", "新值".encode()]])
+
+    def test_fixed_string_edit_preserves_other_cells(self):
+        self.select("fixed_bytes")
+        self.edit(0, 1, "gamma")
+        self.save()
+        np.testing.assert_array_equal(self.persisted("fixed_bytes"), [[b"alpha", b"gamma"]])
+
+    def test_string_scalars_keep_declared_capacity_and_utf8_dtype(self):
+        f = self.app.hdf._file
+        f.create_dataset("text_scalar", data="原值", dtype=h5py.string_dtype("utf-8"))
+        f.create_dataset("fixed_scalar", data=b"a", dtype="S8")
+        self.select("text_scalar")
+        self.assertEqual(self.sheet.get_sheet_data(), [["原值"]])
+        self.edit(0, 0, "新值")
+        self.select("fixed_scalar")
+        self.edit(0, 0, "longer")
+        self.save()
+        self.assertEqual(self.persisted("text_scalar"), "新值".encode())
+        self.assertEqual(self.persisted("fixed_scalar"), b"longer")
+
+    def test_unedited_invalid_utf8_bytes_survive_neighbor_edit(self):
+        self.app.hdf._file.create_dataset("raw_bytes", data=[[b"\xff", b"a"]], dtype="S8")
+        self.select("raw_bytes")
+        self.edit(0, 1, "changed")
+        self.save()
+        np.testing.assert_array_equal(self.persisted("raw_bytes"), [[b"\xff", b"changed"]])

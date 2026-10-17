@@ -203,7 +203,7 @@ class HdfManager:
                 return self._cache[ds_path]
             ds = self._file[ds_path]
             raw_data = ds[()] if ds.ndim == 0 else ds[:]
-            data = np.asarray(raw_data)
+            data = np.asarray(raw_data, dtype=ds.dtype)
             self._cache[ds_path] = data
             return data
 
