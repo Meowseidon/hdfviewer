@@ -69,3 +69,5 @@ ruff check .
 ruff format --check .
 python -m unittest discover -s tests -v
 ```
+
+自动测试默认隐藏所有 Tk 主窗口和子窗口，搜索 / 统计窗口的重新显示也会被测试夹具拦截；仍使用真实 Tk、tksheet、事件循环和 HDF5 文件验证行为。需要可用的 Tcl/Tk 图形环境，但运行时不会显示测试窗口。这些检查不包含窗口实际显示后的布局、焦点或视觉验收。

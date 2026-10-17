@@ -6,12 +6,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 import h5py
+from tk_support import HiddenTkTestCase
 
 from repair_window import RepairWindow
 
 
-class RepairWindowTests(unittest.TestCase):
+class RepairWindowTests(HiddenTkTestCase):
     def setUp(self):
+        super().setUp()
         self.directory = tempfile.TemporaryDirectory()
         self.source = Path(self.directory.name) / "generated.h5"
         self.target = Path(self.directory.name) / "rebuilt.h5"
@@ -19,9 +21,7 @@ class RepairWindowTests(unittest.TestCase):
             hdf.create_dataset("keep/data", data=[1, 2, 3])
             hdf.create_dataset("Iteration/data", data=[4, 5])
         self.root = tk.Tk()
-        self.root.withdraw()
         self.repair = RepairWindow(self.root, initial_source=str(self.source))
-        self.repair.window.withdraw()
 
     def tearDown(self):
         if self.repair.window.winfo_exists():

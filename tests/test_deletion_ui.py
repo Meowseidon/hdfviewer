@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import h5py
 import numpy as np
+from tk_support import HiddenTkTestCase
 
 from app import App, _SearchJob
 from edit_state import EditState
@@ -16,10 +17,11 @@ from table_panel import TablePanel
 from tree_panel import TreePanel
 
 
-class DeletionUiTests(unittest.TestCase):
+class DeletionUiTests(HiddenTkTestCase):
     """Exercise real Tk/tksheet bindings against generated HDF5 fixtures."""
 
     def setUp(self):
+        super().setUp()
         self.directory = tempfile.TemporaryDirectory()
         self.path = Path(self.directory.name) / "generated.h5"
         with h5py.File(self.path, "w") as hdf:
@@ -29,7 +31,6 @@ class DeletionUiTests(unittest.TestCase):
 
         self.app = App.__new__(App)
         self.app.root = tk.Tk()
-        self.app.root.withdraw()
         self.app.hdf = HdfManager()
         self.app.hdf.open(str(self.path))
         self.app.state = EditState()

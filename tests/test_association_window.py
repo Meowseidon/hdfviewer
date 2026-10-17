@@ -5,13 +5,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_file_association import ORIGINAL, VIEWER
+from tk_support import HiddenTkTestCase
 
 from association_window import AssociationWindow
 from file_association import AssociationManager
 
 
-class AssociationWindowTests(unittest.TestCase):
+class AssociationWindowTests(HiddenTkTestCase):
     def setUp(self):
+        super().setUp()
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.manager = AssociationManager(Path(self.directory.name) / "backup.json")
@@ -19,10 +21,8 @@ class AssociationWindowTests(unittest.TestCase):
         self.query_mock = self.query.start()
         self.addCleanup(self.query.stop)
         self.root = tk.Tk()
-        self.root.withdraw()
         self.addCleanup(self.root.destroy)
         self.dialog = AssociationWindow(self.root, self.manager)
-        self.dialog.window.withdraw()
 
     def save_original(self):
         with patch("file_association.current_association", return_value=ORIGINAL):

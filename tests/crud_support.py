@@ -2,19 +2,20 @@
 
 import tempfile
 import time
-import unittest
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
 import h5py
 import numpy as np
+from tk_support import HiddenTkTestCase
 
 from app import App
 
 
-class CrudFixture(unittest.TestCase):
+class CrudFixture(HiddenTkTestCase):
     def setUp(self):
+        super().setUp()
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.directory = self.stack.enter_context(tempfile.TemporaryDirectory())
@@ -40,7 +41,6 @@ class CrudFixture(unittest.TestCase):
             f["small_int"] = np.array([[1, 2]], dtype=np.int8)
         self.errors = self.stack.enter_context(patch("app.messagebox.showerror"))
         self.app = App()
-        self.app.root.withdraw()
         self.callbacks = []
         self.app.root.report_callback_exception = lambda *args: self.callbacks.append(args)
         self.app._open_file(str(self.path))
