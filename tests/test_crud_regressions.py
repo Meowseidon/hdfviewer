@@ -150,3 +150,19 @@ class CrudRegressionTests(CrudFixture):
         self.edit(0, 1, "changed")
         self.save()
         np.testing.assert_array_equal(self.persisted("raw_bytes"), [[b"\xff", b"changed"]])
+
+    def test_boolean_true_text_is_saved_as_true(self):
+        self.select("bools")
+        self.edit(0, 0, "True")
+        self.save()
+        np.testing.assert_array_equal(self.persisted("bools"), [[True, False]])
+
+    def test_boolean_text_variants_survive_save_as(self):
+        self.app.hdf._file.create_dataset("boolean_text", data=np.zeros((1, 4), dtype=bool))
+        self.select("boolean_text")
+        for column, value in enumerate(["TRUE", "false", "1", "0"]):
+            self.edit(0, column, value)
+        self.save(copy=True)
+        np.testing.assert_array_equal(
+            self.persisted("boolean_text", copy=True), [[True, False, True, False]]
+        )

@@ -486,6 +486,16 @@ class TablePanel(ttk.Frame):
         return self._to_native(value, dtype)
 
     def _to_native(self, val, dtype):
+        if np.issubdtype(dtype, np.bool_):
+            if isinstance(val, str):
+                text = val.strip().casefold()
+                if text in ("true", "1"):
+                    return True
+                if text in ("false", "0", ""):
+                    return False
+            elif val is None or val == 0 or val == 1:
+                return bool(val)
+            raise ValueError("Boolean cells accept True, False, 1, or 0")
         string_info = h5py.check_string_dtype(dtype)
         if string_info is not None and dtype.kind == "O":
             if val is None:
