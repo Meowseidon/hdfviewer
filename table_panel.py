@@ -99,6 +99,8 @@ class TablePanel(ttk.Frame):
         self._sheet.enable_bindings("all")
         self._sheet.bind("<<SheetModified>>", self._on_sheet_modified)
         self._sheet.extra_bindings("begin_delete_columns", self._prepare_column_deletion)
+        self._sheet.extra_bindings("begin_insert_rows", lambda e: self._prepare_insertion(0))
+        self._sheet.extra_bindings("begin_insert_columns", lambda e: self._prepare_insertion(1))
         self._sheet.pack(fill="both", expand=True)
 
         self._status_bar = ttk.Label(self, anchor="w", padding=(6, 2))
@@ -328,9 +330,19 @@ class TablePanel(ttk.Frame):
         if not self._modifications_enabled:
             return
         columns = (event or {}).get("deleted", {}).get("columns", {})
-        if columns:
-            self._hdf.delete_columns(self._current_ds_path, list(columns))
+        added = (event or {}).get("added", {})
+        rows_added = added.get("rows", {}).get("table", {})
+        columns_added = added.get("columns", {}).get("table", {})
+        if columns or rows_added or columns_added:
+            if columns:
+                self._hdf.delete_columns(self._current_ds_path, list(columns))
+            if rows_added:
+                self._hdf.insert_entries(self._current_ds_path, 0, list(rows_added))
+            if columns_added:
+                self._hdf.insert_entries(self._current_ds_path, 1, list(columns_added))
             self._current_info = self._hdf.get_dataset_info(self._current_ds_path)
+            self._dirty = True
+            self._sync_to_cache()
             self._modifications_enabled = False
             try:
                 data = self._hdf.extract_2d_slice(self._current_ds_path, self.page_indices)
@@ -358,6 +370,16 @@ class TablePanel(ttk.Frame):
         except Exception as exc:
             messagebox.showerror("Delete Columns", str(exc), parent=self)
             # tksheet cancels its operation when a begin binding raises.
+            raise
+
+    def _prepare_insertion(self, axis: int):
+        if not self._modifications_enabled or not self._current_ds_path:
+            raise RuntimeError("Dataset editing is disabled")
+        try:
+            self.sync_to_cache()
+            self._hdf.validate_structure_edit(self._current_ds_path, axis)
+        except Exception as exc:
+            messagebox.showerror("Insert", str(exc), parent=self)
             raise
 
     def set_editing_blocked(self, blocked: bool):

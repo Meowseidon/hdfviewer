@@ -81,14 +81,41 @@ class HdfManager:
             self._dirty.add(path)
 
     def validate_column_deletion(self, path: str):
+        self.validate_structure_edit(path, 1)
+
+    def insert_entries(self, path: str, axis: int, positions: list[int]):
+        """Insert empty rows/columns across every page, using final table indices."""
+        with HDF_IO_LOCK:
+            self.validate_structure_edit(path, axis)
+            data = self.read_data(path)
+            for position in sorted(set(positions)):
+                if position < 0 or position > data.shape[axis]:
+                    raise ValueError("Invalid insertion position")
+                shape = list(data.shape)
+                shape[axis] = 1
+                empty = np.zeros(shape, dtype=data.dtype)
+                if h5py.check_string_dtype(data.dtype) is not None:
+                    empty.fill(b"")
+                data = np.concatenate(
+                    (
+                        np.take(data, range(position), axis=axis),
+                        empty,
+                        np.take(data, range(position, data.shape[axis]), axis=axis),
+                    ),
+                    axis=axis,
+                )
+            self._cache[path] = data
+            self._dirty.add(path)
+
+    def validate_structure_edit(self, path: str, axis: int):
         with HDF_IO_LOCK:
             info = self.get_dataset_info(path)
-            if info["ndim"] < 2:
-                raise ValueError("Column deletion requires a Dataset with at least two dimensions")
+            if axis not in (0, 1) or info["ndim"] <= axis:
+                raise ValueError("This Dataset does not have the requested row/column axis")
             ds = self._file[path]
             if ds.is_virtual or ds.external or h5py.h5o.get_info(ds.id).rc > 1:
                 raise ValueError(
-                    "Column deletion is unsupported for virtual, external, or multiply linked Datasets"
+                    "Structural editing is unsupported for virtual, external, or multiply linked Datasets"
                 )
 
     @property

@@ -22,3 +22,41 @@ class CrudRegressionTests(CrudFixture):
         expected = self.volume.copy()
         expected[0, 0, 0] = 999
         np.testing.assert_array_equal(self.persisted("group/volume"), expected)
+
+    def test_insert_row_changes_persisted_shape(self):
+        self.select("group/matrix")
+        self.sheet.insert_rows([[90, 91, 92, 93]], idx=1, emit_event=True)
+        self.save()
+        expected = np.insert(self.matrix, 1, [90, 91, 92, 93], axis=0)
+        np.testing.assert_array_equal(self.persisted("group/matrix"), expected)
+
+    def test_insert_column_changes_persisted_shape(self):
+        self.select("group/matrix")
+        self.sheet.insert_columns([[90, 91, 92]], idx=1, emit_event=True)
+        self.save()
+        expected = np.insert(self.matrix, 1, [90, 91, 92], axis=1)
+        np.testing.assert_array_equal(self.persisted("group/matrix"), expected)
+
+    def test_insert_volume_column_preserves_pages_and_pending_edit(self):
+        self.select("group/volume")
+        self.panel._dim_step(2, 2)
+        self.edit(0, 0, "99")
+        self.sheet.insert_columns([[70, 80]], idx=1, emit_event=True)
+        self.save(copy=True)
+        expected = np.insert(self.volume, 1, 0, axis=1)
+        expected[0, 0, 2] = 99
+        expected[:, 1, 2] = [70, 80]
+        np.testing.assert_array_equal(self.persisted("group/volume", copy=True), expected)
+        np.testing.assert_array_equal(self.persisted("group/volume"), self.volume)
+        self.assertEqual(self.panel.page_indices, (2,))
+
+    def test_insert_vector_row_and_append_matrix_row(self):
+        self.select("vector")
+        self.sheet.insert_rows([[9]], idx=1, emit_event=True)
+        self.select("group/matrix")
+        self.sheet.insert_rows([[90, 91, 92, 93]], idx=3, emit_event=True)
+        self.save()
+        np.testing.assert_array_equal(self.persisted("vector"), [1, 9, 2, 3])
+        np.testing.assert_array_equal(
+            self.persisted("group/matrix"), np.vstack((self.matrix, [90, 91, 92, 93]))
+        )
