@@ -4,6 +4,8 @@ import h5py
 import numpy as np
 from crud_support import CrudFixture
 
+from search import DATA_SEARCH, NAME_SEARCH
+
 
 class CrudRegressionTests(CrudFixture):
     """Persisted behavior for defects reported in the CRUD audit."""
@@ -299,3 +301,28 @@ class CrudRegressionTests(CrudFixture):
             self.app._save_as()
         self.assertTrue(self.errors.called)
         self.assertFalse(self.target.exists())
+
+    def test_null_dataset_does_not_prevent_browsing_regular_datasets(self):
+        self.app.hdf._file.create_dataset("null", dtype=np.float64)
+        self.app.tree_panel.load_hdf(self.app.hdf)
+        self.assertTrue(self.app.tree_panel.select_path("group/matrix", notify=False))
+
+    def test_null_dataset_is_read_only_but_named_and_searchable(self):
+        self.app.hdf._file.create_dataset("null", dtype=np.float64)
+        self.app.tree_panel.load_hdf(self.app.hdf)
+        self.select("null")
+        self.assertEqual(self.panel.current_info["shape"], None)
+        self.assertEqual(self.sheet.get_sheet_data(), [])
+        self.assertFalse(self.panel._modifications_enabled)
+        self.panel.set_editing_blocked(True)
+        self.panel.set_editing_blocked(False)
+        self.assertFalse(self.panel._modifications_enabled)
+        self.assertEqual(
+            self.app._statistics_menu.entrycget(self.app._entire_dataset_menu_index, "state"),
+            "disabled",
+        )
+        self.assertEqual([r.object_path for r in self.find("null", NAME_SEARCH)], ["null"])
+        results = self.find("11", DATA_SEARCH)
+        self.assertTrue(any(r.object_path == "group/matrix" for r in results))
+        self.assertFalse(any(r.object_path == "null" for r in results))
+        self.assertFalse(self.callbacks)

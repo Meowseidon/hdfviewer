@@ -201,7 +201,11 @@ class HdfManager:
             return objects
 
     def iter_dataset_metadata(self) -> list[dict[str, Any]]:
-        return [item for item in self.iter_objects() if item["type"] == "dataset"]
+        return [
+            item
+            for item in self.iter_objects()
+            if item["type"] == "dataset" and not item["is_null"]
+        ]
 
     def get_dataset_info(self, ds_path: str) -> dict[str, Any]:
         with HDF_IO_LOCK:
@@ -212,7 +216,7 @@ class HdfManager:
             if not isinstance(ds, h5py.Dataset):
                 raise TypeError(f"{ds_path} is not a dataset")
             data = self._cache.get(ds_path)
-            shape = tuple(data.shape) if data is not None else tuple(ds.shape)
+            shape = tuple(data.shape) if data is not None else ds.shape
             return {
                 "path": ds_path,
                 "shape": shape,
@@ -220,6 +224,7 @@ class HdfManager:
                 "dtype_obj": ds.dtype,
                 "ndim": ds.ndim,
                 "size": data.size if data is not None else ds.size,
+                "is_null": ds.shape is None,
             }
 
     def read_data(self, ds_path: str) -> np.ndarray:
@@ -230,6 +235,8 @@ class HdfManager:
             if ds_path in self._cache:
                 return self._cache[ds_path]
             ds = self._file[ds_path]
+            if ds.shape is None:
+                raise ValueError("Null Datasets have no data values")
             raw_data = ds[()] if ds.ndim == 0 else ds[:]
             data = np.asarray(raw_data, dtype=ds.dtype)
             self._cache[ds_path] = data

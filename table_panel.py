@@ -144,7 +144,11 @@ class TablePanel(ttk.Frame):
         ndim = info["ndim"]
         shape = info["shape"]
 
-        if ndim <= 2:
+        if info.get("is_null"):
+            self._dim_indices = []
+            self._clear_dim_controls()
+            self._display_data(np.empty((0, 0), dtype=info["dtype_obj"]), info)
+        elif ndim <= 2:
             self._dim_indices = []
             self._clear_dim_controls()
             data = self._hdf.extract_2d_slice(normalized_path, ())
@@ -156,7 +160,7 @@ class TablePanel(ttk.Frame):
             self._display_data(data, info)
 
         self._dirty = False
-        self._modifications_enabled = not self._editing_blocked
+        self._apply_editing_state()
         self._update_status()
 
     def _display_data(self, data: np.ndarray, info: dict):
@@ -179,7 +183,7 @@ class TablePanel(ttk.Frame):
 
         self._refresh_highlight(data)
 
-        shape_str = "×".join(str(s) for s in info["shape"])
+        shape_str = "null" if info["shape"] is None else "×".join(str(s) for s in info["shape"])
         self._info_bar.config(
             text=f" {info['path']}   shape: ({shape_str})   dtype: {info['dtype']}"
         )
@@ -209,6 +213,7 @@ class TablePanel(ttk.Frame):
             or not self._hdf.is_open
             or self._current_ds_path is None
             or self._current_info is None
+            or self._current_info.get("is_null")
         ):
             self._clear_sheet_highlight()
             return
@@ -397,17 +402,20 @@ class TablePanel(ttk.Frame):
             raise
 
     def set_editing_blocked(self, blocked: bool):
-        blocked = bool(blocked)
-        if blocked == self._editing_blocked:
-            self._modifications_enabled = bool(self._current_ds_path) and not blocked
-            return
-        self._editing_blocked = blocked
-        if blocked:
+        if bool(blocked) != self._editing_blocked:
+            self._editing_blocked = bool(blocked)
+            self._apply_editing_state()
+
+    def _apply_editing_state(self):
+        editable = bool(self._current_ds_path) and not (
+            getattr(self, "_current_info", None) or {}
+        ).get("is_null")
+        if self._editing_blocked or not editable:
             self._modifications_enabled = False
             self._sheet.disable_bindings(*EDITING_BLOCK_BINDINGS)
         else:
             self._sheet.enable_bindings("all")
-        self._modifications_enabled = bool(self._current_ds_path) and not blocked
+            self._modifications_enabled = True
 
     def sync_to_cache(self):
         self._sheet.close_text_editor(set_data=True)
@@ -435,6 +443,8 @@ class TablePanel(ttk.Frame):
 
         index = tuple(int(value) for value in full_index)
         info = self._current_info
+        if info.get("is_null"):
+            return False
         if len(index) != info["ndim"] or any(
             value < 0 or value >= size for value, size in zip(index, info["shape"])
         ):

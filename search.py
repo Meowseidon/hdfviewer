@@ -130,6 +130,8 @@ def load_dataset_metadata(file_path: str) -> tuple[DatasetMeta, ...]:
                     path = f"{group_path}/{name}" if group_path else name
                     obj = group[name]
                     if isinstance(obj, h5py.Dataset):
+                        if obj.shape is None:
+                            continue
                         entries.append(
                             DatasetMeta(
                                 path=path,

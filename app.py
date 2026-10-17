@@ -151,7 +151,9 @@ class App:
         if not hasattr(self, "_statistics_menu") or not hasattr(self, "table_panel"):
             return
         current_info = self.table_panel.current_info
-        has_dataset = self.hdf.is_open and current_info is not None
+        has_dataset = (
+            self.hdf.is_open and current_info is not None and not current_info.get("is_null")
+        )
         busy = (
             self._search_active is not None
             or self._search_pending is not None
