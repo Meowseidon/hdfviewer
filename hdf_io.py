@@ -364,7 +364,12 @@ class HdfManager:
                 chunks=tuple(
                     min(chunk, max(1, size)) for chunk, size in zip(ds.chunks, data.shape)
                 ),
-                maxshape=ds.maxshape,
+                # A bounded chunked Dataset also needs replacement when an
+                # insertion exceeds its old capacity; the new bounds must fit.
+                maxshape=tuple(
+                    None if limit is None else max(limit, size)
+                    for limit, size in zip(ds.maxshape, data.shape)
+                ),
                 compression=ds.compression,
                 compression_opts=ds.compression_opts,
                 shuffle=ds.shuffle,

@@ -453,3 +453,23 @@ class CrudRegressionTests(CrudFixture):
         self.assertEqual(
             h5py.check_string_dtype(self.app.hdf.read_data("utf8").dtype).encoding, "utf-8"
         )
+
+    def test_insert_into_bounded_compressed_dataset_preserves_storage_and_attributes(self):
+        ds = self.app.hdf._file.create_dataset(
+            "compressed", data=self.matrix, compression="gzip", shuffle=True, fillvalue=-1
+        )
+        ds.attrs["units"] = "cm"
+        self.select("compressed")
+        self.sheet.insert_rows([[90, 91, 92, 93]], idx=1, emit_event=True)
+        self.save()
+        np.testing.assert_array_equal(
+            self.persisted("compressed"), np.insert(self.matrix, 1, [90, 91, 92, 93], axis=0)
+        )
+        with h5py.File(self.path, "r") as f:
+            result = f["compressed"]
+            self.assertEqual(result.compression, "gzip")
+            self.assertTrue(result.shuffle)
+            self.assertEqual(result.fillvalue, -1)
+            self.assertEqual(result.attrs["units"], "cm")
+            self.assertEqual(result.dtype, self.matrix.dtype)
+            self.assertEqual(result.maxshape, (4, 4))
