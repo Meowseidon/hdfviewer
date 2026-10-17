@@ -112,3 +112,9 @@ class CrudRegressionTests(CrudFixture):
         np.testing.assert_array_equal(self.persisted("unsigned", copy=True), values)
         with h5py.File(self.target, "r") as f:
             self.assertEqual(f["unsigned"].dtype, np.dtype(np.uint64))
+
+    def test_update_scalar_save_reopen(self):
+        self.select("scalar")
+        self.edit(0, 0, "99")
+        self.save()
+        self.assertEqual(self.persisted("scalar"), 99)

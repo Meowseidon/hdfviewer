@@ -460,7 +460,9 @@ class TablePanel(ttk.Frame):
         self._dirty = False
 
     def _paste_2d_into(self, target: np.ndarray, sheet_rows: list, target_shape: tuple):
-        if target.ndim >= 2:
+        if target.ndim == 0:
+            target[()] = self._to_native(sheet_rows[0][0], target.dtype)
+        elif target.ndim >= 2:
             nrows = min(len(sheet_rows), target_shape[0])
             for r in range(nrows):
                 row = sheet_rows[r]
