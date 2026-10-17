@@ -109,6 +109,7 @@ class TablePanel(ttk.Frame):
         self._status_bar.pack(fill="x")
 
     def load_hdf(self, hdf_manager):
+        self.discard_pending_edits()
         self._hdf = hdf_manager
         self.clear()
 

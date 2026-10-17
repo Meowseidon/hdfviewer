@@ -1,3 +1,4 @@
+from pathlib import Path
 from unittest.mock import patch
 
 import h5py
@@ -360,3 +361,48 @@ class CrudRegressionTests(CrudFixture):
         self.assertTrue(self.panel._modifications_enabled)
         self.assertFalse(self.app.state.any_dirty())
         self.assertEqual(self.persisted("empty_4d").shape, (2, 3, 4, 0))
+
+    def test_failed_open_leaves_a_coherent_document_state(self):
+        self.select("group/matrix")
+        self.app._open_file(str(Path(self.directory) / "missing.h5"))
+        self.assertTrue(self.errors.called)
+        self.assertTrue(
+            self.app.hdf.is_open or self.panel.current_dataset is None,
+            "A closed HDF manager must not leave an active dataset in the UI",
+        )
+
+    def test_failed_open_keeps_old_file_usable_and_edits_recoverable(self):
+        self.select("group/matrix")
+        self.edit(0, 0, "99")
+        with patch("app.messagebox.askyesnocancel", return_value=False):
+            self.app._open_file(str(Path(self.directory) / "missing.h5"))
+        self.assertTrue(self.errors.called)
+        self.assertEqual(self.app.hdf.filepath, str(self.path))
+        self.assertEqual(self.panel.current_dataset, "group/matrix")
+        self.errors.reset_mock()
+        self.save()
+        self.assertEqual(self.persisted("group/matrix")[0, 0], 99)
+
+    def test_failed_open_does_not_turn_invalid_input_into_a_saved_value(self):
+        self.select("small_int")
+        self.edit(0, 0, "999")
+        with patch("app.messagebox.askyesnocancel", return_value=False):
+            self.app._open_file(str(Path(self.directory) / "missing.h5"))
+        self.assertTrue(self.panel.is_dirty)
+        self.errors.reset_mock()
+        self.app._save()
+        self.assertTrue(self.errors.called)
+        np.testing.assert_array_equal(self.persisted("small_int"), [[1, 2]])
+
+    def test_discard_invalid_input_when_successfully_switching_file(self):
+        with h5py.File(self.target, "w") as f:
+            f["small_int"] = np.array([[8, 9]], dtype=np.int8)
+        self.select("small_int")
+        self.edit(0, 0, "999")
+        with patch("app.messagebox.askyesnocancel", return_value=False):
+            self.app._open_file(str(self.target))
+        self.assertFalse(self.errors.called)
+        self.assertFalse(self.app.state.any_dirty())
+        self.select("small_int")
+        self.assertEqual(self.sheet.get_sheet_data(), [[8, 9]])
+        np.testing.assert_array_equal(self.persisted("small_int"), [[1, 2]])

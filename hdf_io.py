@@ -33,8 +33,13 @@ class HdfManager:
 
     def open(self, path: str):
         with HDF_IO_LOCK:
-            self.close()
-            self._file = h5py.File(path, "r+")
+            replacement = h5py.File(path, "r+")
+            try:
+                self.close()
+            except Exception:
+                replacement.close()
+                raise
+            self._file = replacement
             self._path = path
             self._cache.clear()
             self._dirty.clear()

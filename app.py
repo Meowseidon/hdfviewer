@@ -196,8 +196,8 @@ class App:
             self.hdf.open(filepath)
             self.state.open(filepath)
             self._current_ds_path = None
-            self.tree_panel.load_hdf(self.hdf)
             self.table_panel.load_hdf(self.hdf)
+            self.tree_panel.load_hdf(self.hdf)
             self._update_statistics_menu_state()
             if self._find_window is not None:
                 self._find_window.clear_results("File changed; run a new search.")
@@ -226,6 +226,7 @@ class App:
         if self._check_dirty_before_action() == "cancel":
             return
         source = self.hdf.filepath or ""
+        self.table_panel.discard_pending_edits()
         self.table_panel.clear()
         self._cancel_background_tasks()
         self.hdf.close()
@@ -797,8 +798,6 @@ class App:
             except Exception as e:
                 messagebox.showerror("Save Error", str(e))
                 return "cancel"
-        else:
-            self.table_panel.discard_pending_edits()
         return "proceed"
 
     def _update_title(self):
