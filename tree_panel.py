@@ -3,10 +3,25 @@ from tkinter import ttk
 
 
 class TreePanel(ttk.Frame):
-    def __init__(self, parent, on_dataset_select=None, on_delete=None):
+    def __init__(
+        self,
+        parent,
+        on_dataset_select=None,
+        on_delete=None,
+        on_copy=None,
+        on_paste=None,
+        on_new_group=None,
+        on_rename=None,
+        can_paste=None,
+    ):
         super().__init__(parent)
         self._on_dataset_select = on_dataset_select
         self._on_delete = on_delete
+        self._on_copy = on_copy
+        self._on_paste = on_paste
+        self._on_new_group = on_new_group
+        self._on_rename = on_rename
+        self._can_paste = can_paste or (lambda: False)
         self._hdf = None
         self._loaded_groups: set[str] = set()
         self._suppress_select_events = False
@@ -24,26 +39,96 @@ class TreePanel(ttk.Frame):
         self.tree.bind("<<TreeviewSelect>>", self._on_node_select)
         self.tree.bind("<Button-3>", self._show_context_menu)
         self.tree.bind("<Delete>", self._delete_selected)
+        self.tree.bind("<Control-c>", self._copy_selected)
+        self.tree.bind("<Control-C>", self._copy_selected)
+        self.tree.bind("<Control-v>", self._paste_selected)
+        self.tree.bind("<Control-V>", self._paste_selected)
+        self.tree.bind("<F2>", self._rename_selected)
         self._context_menu = tk.Menu(self, tearoff=False)
-        self._context_menu.add_command(label="Delete...", command=self._delete_selected)
+        self._copy_index = self._add_menu_command(
+            "Copy", accelerator="Ctrl+C", command=self._copy_selected
+        )
+        self._paste_index = self._add_menu_command(
+            "Paste", accelerator="Ctrl+V", command=self._paste_selected
+        )
+        self._context_menu.add_separator()
+        self._new_group_index = self._add_menu_command(
+            "New Group...", command=self._new_group_selected
+        )
+        self._rename_index = self._add_menu_command(
+            "Rename...", accelerator="F2", command=self._rename_selected
+        )
+        self._context_menu.add_separator()
+        self._delete_index = self._add_menu_command("Delete...", command=self._delete_selected)
+
+    def _add_menu_command(self, label: str, **kwargs) -> int:
+        self._context_menu.add_command(label=label, **kwargs)
+        return self._context_menu.index("end")
 
     def _show_context_menu(self, event):
         node = self.tree.identify_row(event.y)
-        if not node or not self.tree.item(node, "tags"):
-            return
-        self.tree.selection_set(node)
-        self.tree.focus(node)
+        on_node = bool(node) and bool(self.tree.item(node, "tags"))
+        if on_node:
+            self.tree.selection_set(node)
+            self.tree.focus(node)
+        else:
+            # Blank space below the tree targets the root Group.
+            self.tree.selection_set(())
+        for index in (self._copy_index, self._rename_index, self._delete_index):
+            self._context_menu.entryconfigure(index, state="normal" if on_node else "disabled")
+        self._context_menu.entryconfigure(
+            self._paste_index, state="normal" if self._can_paste() else "disabled"
+        )
+        self._context_menu.entryconfigure(self._new_group_index, state="normal")
         try:
             self._context_menu.tk_popup(event.x_root, event.y_root)
         finally:
             self._context_menu.grab_release()
 
+    def _selected_object(self) -> tuple[str, str] | None:
+        node = self.tree.focus()
+        if not node or node not in self.tree.selection():
+            selection = self.tree.selection()
+            node = selection[0] if selection else ""
+        if not node:
+            return None
+        tags = self.tree.item(node, "tags")
+        if not tags or len(tags) < 2:
+            return None
+        return tags[0], tags[1]
+
     def _delete_selected(self, event=None):
-        selection = self.tree.selection()
-        if selection and self._on_delete:
-            tags = self.tree.item(selection[0], "tags")
-            if tags and len(tags) >= 2:
-                self._on_delete(tags[0], tags[1])
+        selected = self._selected_object()
+        if selected and self._on_delete:
+            self._on_delete(*selected)
+        return "break"
+
+    def _copy_selected(self, event=None):
+        selected = self._selected_object()
+        if selected and self._on_copy:
+            self._on_copy(*selected)
+        return "break"
+
+    def _paste_selected(self, event=None):
+        if not self._on_paste:
+            return "break"
+        selected = self._selected_object()
+        path, object_type = selected if selected else ("", "root")
+        self._on_paste(path, object_type)
+        return "break"
+
+    def _new_group_selected(self, event=None):
+        if not self._on_new_group:
+            return "break"
+        selected = self._selected_object()
+        path, object_type = selected if selected else ("", "root")
+        self._on_new_group(path, object_type)
+        return "break"
+
+    def _rename_selected(self, event=None):
+        selected = self._selected_object()
+        if selected and self._on_rename:
+            self._on_rename(*selected)
         return "break"
 
     def load_hdf(self, hdf_manager):

@@ -481,6 +481,7 @@ def scan_datasets(
     query: str,
     mode: str,
     dirty_data: Mapping[str, np.ndarray] | None = None,
+    stored_paths: Mapping[str, str] | None = None,
     cancel_event: threading.Event | None = None,
     on_progress: ProgressCallback | None = None,
     on_results: ResultBatchCallback | None = None,
@@ -514,6 +515,7 @@ def scan_datasets(
 
     cancel_event = cancel_event or threading.Event()
     dirty_data = dirty_data or {}
+    stored_paths = stored_paths or {}
     reporter = _ProgressReporter(on_progress)
     collector = _ResultCollector(on_results, max_results)
     errors: list[str] = []
@@ -559,7 +561,7 @@ def scan_datasets(
                     source = dirty_data[item.path]
                 else:
                     with HDF_IO_LOCK:
-                        source = hdf_file[item.path]
+                        source = hdf_file[stored_paths.get(item.path, item.path)]
                 if mode == STRING_SEARCH:
                     if item.ndim != 2 or not is_string_dtype(item.dtype):
                         continue

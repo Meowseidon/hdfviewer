@@ -123,7 +123,8 @@ class DeletionUiTests(HiddenTkTestCase):
         self.app._on_dataset_selected("group/matrix")
         self.app.tree_panel.select_path("group", notify=False)
         with patch("app.messagebox.askyesno", return_value=True) as confirm:
-            self.app.tree_panel._context_menu.invoke(0)
+            menu = self.app.tree_panel._context_menu
+            menu.invoke(menu.index("Delete..."))
 
         confirm.assert_called_once()
         self.assertIsNone(self.app.table_panel.current_dataset)

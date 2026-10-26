@@ -1,16 +1,20 @@
 import threading
 import tkinter as tk
 from dataclasses import dataclass
+from pathlib import Path
 from queue import Empty, Queue
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import tkinterdnd2
 from tkinterdnd2 import TkinterDnD
 
+import clipboard_transport
+import system_clipboard
 from association_window import AssociationWindow
 from dataset_statistics import StatisticsCancelled, compute_statistics, validate_statistics_dtype
 from edit_state import EditState
 from find_window import FindWindow
+from hdf_clipboard import ClipboardDataset, ClipboardObject
 from hdf_io import HdfManager
 from repair_window import RepairWindow
 from search import (
@@ -41,6 +45,8 @@ class _SearchJob:
     dirty_data: dict[str, object]
     cancel_event: threading.Event
     deleted_paths: frozenset[str] = frozenset()
+    staged_datasets: tuple[DatasetMeta, ...] = ()
+    stored_paths: dict[str, str] | None = None
 
 
 @dataclass
@@ -54,17 +60,37 @@ class _StatisticsJob:
     cancel_event: threading.Event
 
 
+COPY_CONFIRM_BYTES = 128 * 1024 * 1024
+
+
+def _format_bytes(size: int) -> str:
+    value = float(size)
+    for unit in ("bytes", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{value:.0f} {unit}" if unit == "bytes" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{size} bytes"
+
+
 class App:
     def __init__(self):
         self.root = TkinterDnD.Tk()
         self.root.title("HDF Viewer/Editor")
         self.root.geometry("1200x750")
         self.root.minsize(800, 500)
+        try:
+            clipboard_text = system_clipboard.get_payload(self.root)
+            clipboard_transport.cleanup_spool(clipboard_transport.token_path(clipboard_text))
+        except Exception:
+            pass
 
         self.hdf = HdfManager()
         self.state = EditState()
 
         self._current_ds_path: str | None = None
+        self._clipboard: ClipboardObject | None = None
+        self._clipboard_token: str | None = None
+        self._local_clipboard_only = False
         self._file_generation = 0
         self._closing = False
         self._find_window: FindWindow | None = None
@@ -139,6 +165,11 @@ class App:
             left_frame,
             on_dataset_select=self._on_dataset_selected,
             on_delete=self._delete_object,
+            on_copy=self._copy_object,
+            on_paste=self._paste_object,
+            on_new_group=self._new_group,
+            on_rename=self._rename_object,
+            can_paste=self._has_clipboard,
         )
         self.tree_panel.pack(fill="both", expand=True)
         main_pw.add(left_frame, weight=1)
@@ -312,6 +343,272 @@ class App:
         except Exception as exc:
             messagebox.showerror("Delete Error", str(exc), parent=self.root)
 
+    def _copy_object(self, path: str, object_type: str):
+        if not self.hdf.is_open or object_type not in ("group", "dataset") or not path:
+            return
+        try:
+            self.table_panel.sync_to_cache()
+        except (ValueError, TypeError, OverflowError) as exc:
+            messagebox.showerror(
+                "Copy",
+                f"Fix the invalid cell value before copying.\n\n{exc}",
+                parent=self.root,
+            )
+            return
+        try:
+            size = self.hdf.estimate_object_size(path)
+        except Exception as exc:
+            messagebox.showerror("Copy Error", str(exc), parent=self.root)
+            return
+        if size >= COPY_CONFIRM_BYTES and not messagebox.askyesno(
+            "Copy",
+            f"/{path} holds about {_format_bytes(size)} of data.\n"
+            "Copying reads it into memory and writes a temporary copy so other "
+            "windows can paste it. Continue?",
+            parent=self.root,
+        ):
+            return
+        try:
+            item = self.hdf.capture_object(path, dirty_paths=self.state.dirty_datasets)
+        except Exception as exc:
+            messagebox.showerror("Copy Error", str(exc), parent=self.root)
+            return
+
+        previous_spool = clipboard_transport.token_path(self._clipboard_token)
+        try:
+            token = clipboard_transport.publish(item)
+            spool_path = clipboard_transport.token_path(token)
+        except Exception as exc:
+            self._clipboard = item
+            self._clipboard_token = None
+            self._local_clipboard_only = True
+            self.status_label.config(
+                text=f"Copied /{path} for this window only; sharing failed: {exc}"
+            )
+            return
+        if not system_clipboard.set_payload(token, self.root):
+            if spool_path:
+                try:
+                    Path(spool_path).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self._clipboard = item
+            self._clipboard_token = None
+            self._local_clipboard_only = True
+            self.status_label.config(
+                text=f"Copied /{path} for this window only; the system clipboard is unavailable"
+            )
+            return
+        self._clipboard = item
+        self._clipboard_token = token
+        self._local_clipboard_only = False
+        if previous_spool and previous_spool != spool_path:
+            try:
+                Path(previous_spool).unlink(missing_ok=True)
+            except OSError:
+                pass
+        self.status_label.config(
+            text=f"Copied /{path}; paste it into a Group in this or another window"
+        )
+
+    def _paste_object(self, path: str, object_type: str):
+        if not self.hdf.is_open:
+            messagebox.showinfo("Paste", "Open an HDF file before pasting.", parent=self.root)
+            return
+        if self._has_background_task():
+            messagebox.showinfo(
+                "Paste",
+                "Wait for search or statistics to finish before pasting.",
+                parent=self.root,
+            )
+            return
+        try:
+            item = self._resolve_clipboard()
+        except Exception as exc:
+            messagebox.showerror("Paste", str(exc), parent=self.root)
+            return
+        if item is None:
+            self.status_label.config(text="Clipboard is empty; copy a Group or Dataset first")
+            return
+        if object_type == "group":
+            target = path
+        elif object_type == "dataset":
+            target = path.rsplit("/", 1)[0] if "/" in path else ""
+        else:
+            target = ""
+        try:
+            self.table_panel.sync_to_cache()
+        except (ValueError, TypeError, OverflowError) as exc:
+            messagebox.showerror(
+                "Paste",
+                f"Fix the invalid cell value before pasting.\n\n{exc}",
+                parent=self.root,
+            )
+            return
+        try:
+            new_path = self.hdf.paste_object(target, item)
+        except Exception as exc:
+            messagebox.showerror("Paste Error", str(exc), parent=self.root)
+            return
+
+        self.state.mark_dirty(new_path)
+        previous_dataset = self.table_panel.current_dataset
+        self.tree_panel.load_hdf(self.hdf)
+        self.tree_panel.select_path(new_path, notify=False)
+        if isinstance(item, ClipboardDataset):
+            self.table_panel.show_dataset(new_path)
+            self._current_ds_path = self.table_panel.current_dataset
+            self._mark_statistics_stale_if_dataset_changed(previous_dataset)
+        if self._find_window is not None:
+            self._find_window.clear_results("Structure changed; run a new search.")
+        self._update_statistics_menu_state()
+        self._update_title()
+        self.status_label.config(text=f"Pasted /{new_path} (unsaved)")
+
+    def _read_clipboard_payload(self) -> str | None:
+        try:
+            return system_clipboard.get_payload(self.root) or None
+        except Exception:
+            return None
+
+    def _has_clipboard(self) -> bool:
+        if self._local_clipboard_only and self._clipboard is not None:
+            return True
+        text = self._read_clipboard_payload()
+        if not clipboard_transport.is_token(text):
+            return self._local_clipboard_only and self._clipboard is not None
+        if self._clipboard is not None and text == self._clipboard_token:
+            return True
+        try:
+            token = clipboard_transport.parse_token(text)
+        except Exception:
+            return False
+        return token is not None and Path(token.path).is_file()
+
+    def _resolve_clipboard(self) -> ClipboardObject | None:
+        if self._local_clipboard_only and self._clipboard is not None:
+            return self._clipboard
+        text = self._read_clipboard_payload()
+        if not clipboard_transport.is_token(text):
+            # The system clipboard was emptied or replaced by another application.
+            if self._local_clipboard_only and self._clipboard is not None:
+                return self._clipboard
+            self._clipboard = None
+            self._clipboard_token = None
+            return None
+        if self._clipboard is not None and text == self._clipboard_token:
+            return self._clipboard
+        try:
+            item = clipboard_transport.load(text)
+        except Exception:
+            self._clipboard = None
+            self._clipboard_token = None
+            raise
+        self._clipboard = item
+        self._clipboard_token = text
+        self._local_clipboard_only = False
+        return item
+
+    def _new_group(self, path: str, object_type: str):
+        if not self.hdf.is_open:
+            return
+        if self._has_background_task():
+            messagebox.showinfo(
+                "New Group",
+                "Wait for search or statistics to finish before adding a Group.",
+                parent=self.root,
+            )
+            return
+        if object_type == "group":
+            parent = path
+        elif object_type == "dataset":
+            parent = path.rsplit("/", 1)[0] if "/" in path else ""
+        else:
+            parent = ""
+        location = f"/{parent}" if parent else "/"
+        name = simpledialog.askstring(
+            "New Group",
+            f"Name for the new Group under {location}:",
+            initialvalue="new_group",
+            parent=self.root,
+        )
+        if name is None:
+            return
+        try:
+            new_path = self.hdf.create_group(parent, name)
+        except Exception as exc:
+            messagebox.showerror("New Group Error", str(exc), parent=self.root)
+            return
+        self.state.mark_dirty(new_path)
+        self.tree_panel.load_hdf(self.hdf)
+        self.tree_panel.select_path(new_path, notify=False)
+        if self._find_window is not None:
+            self._find_window.clear_results("Structure changed; run a new search.")
+        self._update_statistics_menu_state()
+        self._update_title()
+        self.status_label.config(text=f"Created Group /{new_path} (unsaved)")
+
+    def _rename_object(self, path: str, object_type: str):
+        if not self.hdf.is_open or object_type not in ("group", "dataset") or not path:
+            return
+        if self._has_background_task():
+            messagebox.showinfo(
+                "Rename",
+                "Wait for search or statistics to finish before renaming.",
+                parent=self.root,
+            )
+            return
+        name = simpledialog.askstring(
+            "Rename",
+            f"New name for /{path}:",
+            initialvalue=path.rsplit("/", 1)[-1],
+            parent=self.root,
+        )
+        if name is None:
+            return
+        try:
+            self.table_panel.sync_to_cache()
+        except (ValueError, TypeError, OverflowError) as exc:
+            messagebox.showerror(
+                "Rename",
+                f"Fix the invalid cell value before renaming.\n\n{exc}",
+                parent=self.root,
+            )
+            return
+        current = self.table_panel.current_dataset
+        try:
+            new_path = self.hdf.rename_object(path, name)
+        except Exception as exc:
+            messagebox.showerror("Rename Error", str(exc), parent=self.root)
+            return
+        if new_path == path:
+            return
+        self._rekey_dirty_state(path, new_path)
+        self.state.mark_dirty(new_path)
+        affected = bool(current) and (current == path or current.startswith(path + "/"))
+        moved_current = new_path + current[len(path) :] if affected else current
+        self.tree_panel.load_hdf(self.hdf)
+        self.tree_panel.select_path(new_path, notify=False)
+        if object_type == "dataset":
+            self.table_panel.show_dataset(new_path)
+            self._current_ds_path = self.table_panel.current_dataset
+        elif affected:
+            self.table_panel.show_dataset(moved_current)
+            self._current_ds_path = self.table_panel.current_dataset
+        if self._statistics_window is not None:
+            self._statistics_window.show_stale()
+        if self._find_window is not None:
+            self._find_window.clear_results("Structure changed; run a new search.")
+        self._update_statistics_menu_state()
+        self._update_title()
+        self.status_label.config(text=f"Renamed /{path} to /{new_path} (unsaved)")
+
+    def _rekey_dirty_state(self, old: str, new: str):
+        for dirty in sorted(self.state.dirty_datasets):
+            if dirty == old or dirty.startswith(old + "/"):
+                self.state.mark_clean(dirty)
+                self.state.mark_dirty(new + dirty[len(old) :])
+
     def _on_file_drop(self, event):
         raw = event.data
         paths = self.root.tk.splitlist(raw)
@@ -373,18 +670,40 @@ class App:
 
         try:
             self.table_panel.sync_to_cache()
+            staged_paths = getattr(self.hdf, "staged_dataset_paths", frozenset())
+            has_renames = getattr(self.hdf, "has_staged_renames", False)
             if mode == NAME_SEARCH:
                 objects = tuple(self.hdf.iter_objects())
                 datasets = None
+                staged_datasets = ()
+                stored_paths = None
             else:
                 objects = ()
-                datasets = None
+                staged_datasets = (
+                    tuple(
+                        DatasetMeta.from_mapping(item)
+                        for item in self.hdf.iter_dataset_metadata()
+                        if item["path"] in staged_paths
+                    )
+                    if staged_paths
+                    else ()
+                )
+                datasets = (
+                    tuple(
+                        DatasetMeta.from_mapping(item)
+                        for item in self.hdf.iter_dataset_metadata()
+                        if item["path"] not in staged_paths
+                    )
+                    if has_renames
+                    else None
+                )
+                stored_paths = self.hdf.stored_dataset_paths if has_renames else None
             file_path = self.hdf.filepath
             if file_path is None:
                 raise RuntimeError("No HDF file is open")
             dirty_data = {
                 path: cached
-                for path in self.state.dirty_datasets
+                for path in set(self.state.dirty_datasets) | set(staged_paths)
                 if (cached := self.hdf.get_cached_data(path)) is not None
             }
         except Exception as exc:
@@ -403,6 +722,8 @@ class App:
             dirty_data=dirty_data,
             cancel_event=threading.Event(),
             deleted_paths=getattr(self.hdf, "deleted_paths", frozenset()),
+            staged_datasets=staged_datasets,
+            stored_paths=stored_paths,
         )
         if self._search_active is not None:
             self._search_active.cancel_event.set()
@@ -457,6 +778,7 @@ class App:
             datasets = job.datasets
             if datasets is None:
                 datasets = load_dataset_metadata(job.file_path)
+            datasets = tuple(datasets) + job.staged_datasets
             datasets = tuple(
                 item
                 for item in datasets
@@ -471,6 +793,7 @@ class App:
                 job.query,
                 job.mode,
                 dirty_data=job.dirty_data,
+                stored_paths=job.stored_paths,
                 cancel_event=job.cancel_event,
                 on_progress=lambda path, processed, total: self._search_queue.put(
                     ("progress", job.generation, path, processed, total)
