@@ -109,7 +109,8 @@ class CrudRegressionTests(CrudFixture):
 
     def test_native_integer_limits_survive_edit_and_save_as(self):
         values = np.array([[0, np.iinfo(np.uint64).max, 3]], dtype=np.uint64)
-        self.app.hdf._file.create_dataset("unsigned", data=values)
+        with self.app.hdf._writable_file():
+            self.app.hdf._file.create_dataset("unsigned", data=values)
         self.select("unsigned")
         self.edit(0, 2, "99")
         self.save(copy=True)
@@ -137,9 +138,10 @@ class CrudRegressionTests(CrudFixture):
         np.testing.assert_array_equal(self.persisted("fixed_bytes"), [[b"alpha", b"gamma"]])
 
     def test_string_scalars_keep_declared_capacity_and_utf8_dtype(self):
-        f = self.app.hdf._file
-        f.create_dataset("text_scalar", data="原值", dtype=h5py.string_dtype("utf-8"))
-        f.create_dataset("fixed_scalar", data=b"a", dtype="S8")
+        with self.app.hdf._writable_file():
+            f = self.app.hdf._file
+            f.create_dataset("text_scalar", data="原值", dtype=h5py.string_dtype("utf-8"))
+            f.create_dataset("fixed_scalar", data=b"a", dtype="S8")
         self.select("text_scalar")
         self.assertEqual(self.sheet.get_sheet_data(), [["原值"]])
         self.edit(0, 0, "新值")
@@ -150,7 +152,8 @@ class CrudRegressionTests(CrudFixture):
         self.assertEqual(self.persisted("fixed_scalar"), b"longer")
 
     def test_unedited_invalid_utf8_bytes_survive_neighbor_edit(self):
-        self.app.hdf._file.create_dataset("raw_bytes", data=[[b"\xff", b"a"]], dtype="S8")
+        with self.app.hdf._writable_file():
+            self.app.hdf._file.create_dataset("raw_bytes", data=[[b"\xff", b"a"]], dtype="S8")
         self.select("raw_bytes")
         self.edit(0, 1, "changed")
         self.save()
@@ -163,7 +166,8 @@ class CrudRegressionTests(CrudFixture):
         np.testing.assert_array_equal(self.persisted("bools"), [[True, False]])
 
     def test_boolean_text_variants_survive_save_as(self):
-        self.app.hdf._file.create_dataset("boolean_text", data=np.zeros((1, 4), dtype=bool))
+        with self.app.hdf._writable_file():
+            self.app.hdf._file.create_dataset("boolean_text", data=np.zeros((1, 4), dtype=bool))
         self.select("boolean_text")
         for column, value in enumerate(["TRUE", "false", "1", "0"]):
             self.edit(0, column, value)
@@ -257,8 +261,11 @@ class CrudRegressionTests(CrudFixture):
         np.testing.assert_array_equal(self.app.hdf.read_data("group/volume"), self.volume)
 
     def test_referenced_dataset_structure_is_rejected_before_changes(self):
-        f = self.app.hdf._file
-        f.create_dataset("reference", data=np.array([f["group/matrix"].ref], dtype=h5py.ref_dtype))
+        with self.app.hdf._writable_file():
+            f = self.app.hdf._file
+            f.create_dataset(
+                "reference", data=np.array([f["group/matrix"].ref], dtype=h5py.ref_dtype)
+            )
         self.select("group/matrix")
         self.sheet.delete_columns([1], emit_event=True)
         self.assertTrue(self.errors.called)
@@ -276,8 +283,9 @@ class CrudRegressionTests(CrudFixture):
             np.testing.assert_array_equal(referred[()], self.matrix)
 
     def test_root_region_reference_attribute_blocks_structure_only(self):
-        f = self.app.hdf._file
-        f.attrs["selection"] = f["group/matrix"].regionref[:2, :2]
+        with self.app.hdf._writable_file():
+            f = self.app.hdf._file
+            f.attrs["selection"] = f["group/matrix"].regionref[:2, :2]
         with self.assertRaisesRegex(ValueError, "references"):
             self.app.hdf.delete_columns("group/matrix", [0])
         self.select("group/matrix")
@@ -290,8 +298,11 @@ class CrudRegressionTests(CrudFixture):
         self.sheet.delete_columns([1], emit_event=True)
         self.select("other")
         self.edit(0, 0, "99")
-        f = self.app.hdf._file
-        f.create_dataset("reference", data=np.array([f["group/matrix"].ref], dtype=h5py.ref_dtype))
+        with self.app.hdf._writable_file():
+            f = self.app.hdf._file
+            f.create_dataset(
+                "reference", data=np.array([f["group/matrix"].ref], dtype=h5py.ref_dtype)
+            )
         self.app._save()
         self.assertTrue(self.errors.called)
         self.assertTrue(self.app.state.any_dirty())
@@ -304,12 +315,14 @@ class CrudRegressionTests(CrudFixture):
         self.assertFalse(self.target.exists())
 
     def test_null_dataset_does_not_prevent_browsing_regular_datasets(self):
-        self.app.hdf._file.create_dataset("null", dtype=np.float64)
+        with self.app.hdf._writable_file():
+            self.app.hdf._file.create_dataset("null", dtype=np.float64)
         self.app.tree_panel.load_hdf(self.app.hdf)
         self.assertTrue(self.app.tree_panel.select_path("group/matrix", notify=False))
 
     def test_null_dataset_is_read_only_but_named_and_searchable(self):
-        self.app.hdf._file.create_dataset("null", dtype=np.float64)
+        with self.app.hdf._writable_file():
+            self.app.hdf._file.create_dataset("null", dtype=np.float64)
         self.app.tree_panel.load_hdf(self.app.hdf)
         self.select("null")
         self.assertEqual(self.panel.current_info["shape"], None)
@@ -329,17 +342,20 @@ class CrudRegressionTests(CrudFixture):
         self.assertFalse(self.callbacks)
 
     def test_empty_page_dimension_can_be_shown(self):
-        self.app.hdf._file.create_dataset("empty", shape=(2, 3, 0), dtype=np.int64)
+        with self.app.hdf._writable_file():
+            self.app.hdf._file.create_dataset("empty", shape=(2, 3, 0), dtype=np.int64)
         self.select("empty")
         self.assertEqual(self.sheet.get_sheet_data(), [])
 
     def test_empty_two_dimensional_dataset_can_be_shown(self):
-        self.app.hdf._file.create_dataset("empty", shape=(0, 4), dtype=np.int64)
+        with self.app.hdf._writable_file():
+            self.app.hdf._file.create_dataset("empty", shape=(0, 4), dtype=np.int64)
         self.select("empty")
         self.assertEqual(self.panel.current_info["shape"], (0, 4))
 
     def test_empty_page_axes_disable_editing_and_page_statistics(self):
-        self.app.hdf._file.create_dataset("empty_4d", shape=(2, 3, 4, 0), dtype=np.int64)
+        with self.app.hdf._writable_file():
+            self.app.hdf._file.create_dataset("empty_4d", shape=(2, 3, 4, 0), dtype=np.int64)
         self.select("empty_4d")
         self.assertEqual(self.sheet.get_sheet_data(), [])
         self.assertFalse(self.panel._modifications_enabled)
@@ -455,10 +471,11 @@ class CrudRegressionTests(CrudFixture):
         )
 
     def test_insert_into_bounded_compressed_dataset_preserves_storage_and_attributes(self):
-        ds = self.app.hdf._file.create_dataset(
-            "compressed", data=self.matrix, compression="gzip", shuffle=True, fillvalue=-1
-        )
-        ds.attrs["units"] = "cm"
+        with self.app.hdf._writable_file():
+            ds = self.app.hdf._file.create_dataset(
+                "compressed", data=self.matrix, compression="gzip", shuffle=True, fillvalue=-1
+            )
+            ds.attrs["units"] = "cm"
         self.select("compressed")
         self.sheet.insert_rows([[90, 91, 92, 93]], idx=1, emit_event=True)
         self.save()

@@ -1,5 +1,6 @@
 """Keep real Tk widgets and their event loop, without mapping test windows."""
 
+import gc
 import tkinter as tk
 import unittest
 from contextlib import ExitStack
@@ -11,6 +12,9 @@ class HiddenTkTestCase(unittest.TestCase):
         super().setUp()
         self._mapped_windows = []
         self.addCleanup(self._assert_no_mapped_windows)
+        # Collect destroyed Tk/Matplotlib cycles on the owning thread. A later
+        # statistics worker must not run Image finalizers from an earlier test.
+        self.addCleanup(gc.collect)
         stack = ExitStack()
         self.addCleanup(stack.close)
         root_init = tk.Tk.__init__

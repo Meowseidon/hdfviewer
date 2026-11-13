@@ -1,4 +1,5 @@
 import shutil
+from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import RLock
 from typing import Any
@@ -7,7 +8,6 @@ from uuid import uuid4
 import h5py
 import numpy as np
 
-from dataset_statistics import current_page
 from hdf_clipboard import (
     ClipboardAttribute,
     ClipboardError,
@@ -61,7 +61,7 @@ class HdfManager:
 
     def open(self, path: str):
         with HDF_IO_LOCK:
-            replacement = h5py.File(path, "r+")
+            replacement = h5py.File(path, "r")
             try:
                 self.close()
             except Exception:
@@ -405,7 +405,12 @@ class HdfManager:
                     elif isinstance(obj, h5py.Dataset):
                         items.append(
                             {
-                                **self.get_dataset_info(child_path),
+                                "path": child_path,
+                                "shape": (
+                                    self._cache[child_path].shape
+                                    if child_path in self._cache
+                                    else obj.shape
+                                ),
                                 "name": display_name,
                                 "type": "dataset",
                             }
@@ -809,13 +814,77 @@ class HdfManager:
     def get_cached_data(self, ds_path: str) -> np.ndarray | None:
         return self._cache.get(self._canonical_path(ds_path))
 
-    def extract_2d_slice(self, ds_path: str, dim_indices: tuple[int, ...]) -> np.ndarray:
-        data = self.read_data(ds_path)
-        if data.ndim <= 2:
-            return data
-        page_indices = tuple(dim_indices[: data.ndim - 2])
-        page_indices += (0,) * (data.ndim - 2 - len(page_indices))
-        return current_page(data, page_indices)
+    def extract_2d_slice(
+        self,
+        ds_path: str,
+        dim_indices: tuple[int, ...],
+        *,
+        rows: slice = slice(None),
+        columns: slice = slice(None),
+    ) -> np.ndarray:
+        """Read just the requested page/window; browsing never fills the edit cache."""
+        with HDF_IO_LOCK:
+            info = self.get_dataset_info(ds_path)
+            if info["is_null"]:
+                raise ValueError("Null Datasets have no data values")
+            ndim, shape = info["ndim"], info["shape"]
+            page_indices = tuple(dim_indices[: max(0, ndim - 2)])
+            page_indices += (0,) * max(0, ndim - 2 - len(page_indices))
+            if ndim > 2 and any(size == 0 for size in shape[2:]):
+                return np.empty((0, 0), dtype=info["dtype_obj"])
+            selection = (rows, columns, *page_indices) if ndim >= 2 else (rows,) if ndim else ()
+            staged = self._staged_resolve(ds_path)
+            if staged is not None:
+                source = self._staged_dataset_data(*staged)
+            else:
+                source = self.get_cached_data(ds_path)
+                if source is None:
+                    source = self._file[self._actual_path(ds_path)]
+            return np.asarray(source[selection], dtype=info["dtype_obj"])
+
+    def compute_statistics(self, ds_path: str, page_indices=None, cancel_event=None):
+        """Reduce bounded blocks, including unsaved edits, without caching a Dataset."""
+        from dataset_statistics import (
+            StatisticsCancelled,
+            compute_statistics,
+            validate_statistics_dtype,
+        )
+        from search import iter_block_slices
+
+        with HDF_IO_LOCK:
+            if cancel_event is not None and cancel_event.is_set():
+                raise StatisticsCancelled
+            info = self.get_dataset_info(ds_path)
+            validate_statistics_dtype(info["dtype_obj"])
+        shape = info["shape"]
+        if shape is None:
+            raise ValueError("Null Datasets have no data values")
+        totals = dict.fromkeys(
+            ("Total", "Zero", "Non-zero", "Positive", "Negative", "Non-negative"), 0
+        )
+        if page_indices is not None and any(size == 0 for size in shape[2:]):
+            return totals
+        block_shape = shape if page_indices is None else shape[:2]
+        for block in iter_block_slices(block_shape):
+            if cancel_event is not None and cancel_event.is_set():
+                raise StatisticsCancelled
+            selection = block if page_indices is None else (*block, *page_indices)
+            with HDF_IO_LOCK:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise StatisticsCancelled
+                self._ensure()
+                staged = self._staged_resolve(ds_path)
+                source = self._staged_dataset_data(*staged) if staged is not None else None
+                if source is None:
+                    source = self.get_cached_data(ds_path)
+                if source is None:
+                    source = self._file[self._actual_path(ds_path)]
+                data = np.asarray(source[selection], dtype=info["dtype_obj"])
+            for key, value in compute_statistics(data, cancel_event).items():
+                totals[key] += value
+        if cancel_event is not None and cancel_event.is_set():
+            raise StatisticsCancelled
+        return totals
 
     def write_cell(self, ds_path: str, row: int, col: int, value: Any):
         with HDF_IO_LOCK:
@@ -849,6 +918,10 @@ class HdfManager:
     def dirty_datasets(self) -> set[str]:
         return self._dirty.copy()
 
+    def mark_dirty(self, ds_path: str):
+        with HDF_IO_LOCK:
+            self._dirty.add(self._canonical_path(ds_path))
+
     def mark_clean(self, ds_path: str | None = None):
         with HDF_IO_LOCK:
             if ds_path:
@@ -876,9 +949,33 @@ class HdfManager:
             if not to_save and not self._deleted and not self._staged and not self._renamed:
                 return
 
-            self._write_changes(to_save)
-            self._dirty.difference_update(to_save)
-            self._deleted.clear()
+            with self._writable_file():
+                self._write_changes(to_save)
+                self._dirty.difference_update(to_save)
+                self._deleted.clear()
+            self._drop_clean_cache()
+
+    def _drop_clean_cache(self):
+        # Release full arrays after Save and invalidate hard-link alias snapshots.
+        self._cache = {path: data for path, data in self._cache.items() if path in self._dirty}
+
+    @contextmanager
+    def _writable_file(self):
+        """Acquire write access only for Save; keep staged edits on open failure."""
+        self._file.close()
+        try:
+            self._file = h5py.File(self._path, "r+")
+        except Exception as exc:
+            self._file = h5py.File(self._path, "r")
+            raise OSError(
+                "Cannot obtain write access. Close other applications using this HDF "
+                "or use Save As. Unsaved edits are retained.\n\n" + str(exc)
+            ) from exc
+        try:
+            yield
+        finally:
+            self._file.close()
+            self._file = h5py.File(self._path, "r")
 
     def _write_changes(self, to_save: set[str]):
         # Renames run first so every later step can use the tree's paths as-is.
@@ -1055,10 +1152,10 @@ class HdfManager:
 
     def _save_as_new(self, target_path: str, to_save: set[str]):
         old_path = self._path
-        self._file.close()
-
+        # The source remains read-only, including when copying a protected file.
         try:
-            shutil.copy2(old_path, target_path)
+            shutil.copyfile(old_path, target_path)
+            self._file.close()
             self._file = h5py.File(target_path, "r+")
             self._path = target_path
             self._write_changes(to_save)
@@ -1066,6 +1163,10 @@ class HdfManager:
             self._deleted.clear()
         except Exception:
             self._file.close()
-            self._file = h5py.File(old_path, "r+")
+            self._file = h5py.File(old_path, "r")
             self._path = old_path
             raise
+        else:
+            self._file.close()
+            self._file = h5py.File(target_path, "r")
+            self._drop_clean_cache()

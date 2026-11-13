@@ -1,6 +1,7 @@
 import threading
 import tkinter as tk
 from dataclasses import dataclass
+from math import prod
 from pathlib import Path
 from queue import Empty, Queue
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -247,7 +248,10 @@ class App:
         path = self.table_panel.current_dataset
         if not self.hdf.is_open or not path or not info or info.get("is_null"):
             raise ValueError("Select a numeric Dataset first.")
-        from graph_rendering import matrix_data
+        from graph_rendering import MAX_GRAPH_CELLS, matrix_data
+
+        if prod(info["shape"][:2]) > MAX_GRAPH_CELLS:
+            raise ValueError(f"Graph supports up to {MAX_GRAPH_CELLS:,} cells per page.")
 
         self.table_panel.sync_to_cache()
         page = self.table_panel.page_indices
@@ -963,11 +967,8 @@ class App:
 
         try:
             self.table_panel.sync_to_cache()
-            data = self.hdf.read_data(dataset_path)
             page_indices = self.table_panel.page_indices
-            if scope == "Current Page":
-                data = self.hdf.extract_2d_slice(dataset_path, page_indices)
-            validate_statistics_dtype(data.dtype)
+            validate_statistics_dtype(info["dtype_obj"])
             file_generation = self._file_generation
         except Exception as exc:
             window.show_error(f"Cannot calculate statistics: {exc}")
@@ -980,7 +981,7 @@ class App:
             dataset_path=dataset_path,
             scope=scope,
             page_indices=page_indices,
-            data=data,
+            data=None,
             cancel_event=threading.Event(),
         )
         self._statistics_active = job
@@ -998,7 +999,14 @@ class App:
 
     def _run_statistics_worker(self, job: _StatisticsJob):
         try:
-            values = compute_statistics(job.data, cancel_event=job.cancel_event)
+            if job.data is None:
+                values = self.hdf.compute_statistics(
+                    job.dataset_path,
+                    page_indices=job.page_indices if job.scope == "Current Page" else None,
+                    cancel_event=job.cancel_event,
+                )
+            else:
+                values = compute_statistics(job.data, cancel_event=job.cancel_event)
         except StatisticsCancelled:
             self._statistics_queue.put(("cancelled", job.generation))
         except Exception as exc:

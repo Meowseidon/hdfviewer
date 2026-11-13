@@ -77,9 +77,10 @@ class HdfManagerTests(unittest.TestCase):
             self.assertEqual(target["vector"][2], 42)
 
     def test_delete_columns_saves_new_shape_and_preserves_dtype_and_attributes(self):
-        ds = self.manager._file["group/matrix"]
-        ds.attrs["units"] = "cm"
-        ds.attrs.create("version", np.array([2], dtype=np.int16))
+        with self.manager._writable_file():
+            ds = self.manager._file["group/matrix"]
+            ds.attrs["units"] = "cm"
+            ds.attrs.create("version", np.array([2], dtype=np.int16))
         self.manager.write_cell("group/matrix", 0, 2, 99)
 
         self.manager.delete_columns("group/matrix", [1])
@@ -108,9 +109,10 @@ class HdfManagerTests(unittest.TestCase):
             np.testing.assert_array_equal(hdf["group/volume"][:], original)
 
     def test_delete_all_columns_and_compressed_dataset(self):
-        self.manager._file.create_dataset(
-            "compressed", data=np.arange(6).reshape(2, 3), compression="gzip", shuffle=True
-        ).attrs["label"] = "keep"
+        with self.manager._writable_file():
+            self.manager._file.create_dataset(
+                "compressed", data=np.arange(6).reshape(2, 3), compression="gzip", shuffle=True
+            ).attrs["label"] = "keep"
         self.manager.delete_columns("compressed", [0, 1, 2])
         self.manager.delete_columns("group/matrix", [0, 1, 2])
         self.manager.save()

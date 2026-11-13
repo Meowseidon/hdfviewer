@@ -28,6 +28,8 @@ EDITING_BLOCK_BINDINGS = (
 
 HIGHLIGHT_BACKGROUND = "#fff0a6"
 HIGHLIGHT_FOREGROUND = "#1f2937"
+TABLE_WINDOW_ROWS = 1000
+TABLE_WINDOW_COLUMNS = 100
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,7 @@ class TablePanel(ttk.Frame):
         self._editing_blocked: bool = False
         self._dirty: bool = False
         self._highlight_kind: str | None = None
+        self._window_offsets = [0, 0]
 
         self._build_ui()
 
@@ -86,6 +89,9 @@ class TablePanel(ttk.Frame):
 
         self._dims_frame = ttk.Frame(self)
         self._dims_frame.pack(fill="x", padx=4, pady=(0, 4))
+
+        self._window_frame = ttk.Frame(self)
+        self._window_frame.pack(fill="x", padx=4, pady=(0, 4))
 
         self._sheet = tksheet.Sheet(
             self,
@@ -121,6 +127,8 @@ class TablePanel(ttk.Frame):
         self._current_ds_path = None
         self._current_info = None
         self._dim_indices = []
+        self._window_offsets = [0, 0]
+        self._build_window_controls()
         self._dirty = False
         self._editing_blocked = False
         self._sheet.enable_bindings("all")
@@ -143,6 +151,7 @@ class TablePanel(ttk.Frame):
         self._current_ds_path = normalized_path
         info = self._hdf.get_dataset_info(normalized_path)
         self._current_info = info
+        self._window_offsets = [0, 0]
         ndim = info["ndim"]
         shape = info["shape"]
 
@@ -153,19 +162,20 @@ class TablePanel(ttk.Frame):
         elif ndim <= 2:
             self._dim_indices = []
             self._clear_dim_controls()
-            data = self._hdf.extract_2d_slice(normalized_path, ())
+            data = self._read_window()
             self._display_data(data, info)
         else:
             self._dim_indices = [0] * (ndim - 2)
             self._build_dim_controls(shape)
-            data = self._hdf.extract_2d_slice(normalized_path, tuple(self._dim_indices))
+            data = self._read_window()
             self._display_data(data, info)
 
+        self._build_window_controls()
         self._dirty = False
         self._apply_editing_state()
         self._update_status()
 
-    def _display_data(self, data: np.ndarray, info: dict):
+    def _display_data(self, data: np.ndarray, info: dict, *, notify_graph: bool = True):
         self._clear_sheet_highlight(redraw=False)
         self._sheet.set_sheet_data([])
         if data.ndim == 0:
@@ -183,13 +193,19 @@ class TablePanel(ttk.Frame):
                 rows = data.tolist()
             self._sheet.set_sheet_data(rows)
 
+        nrows = data.shape[0] if data.ndim else 1
+        ncols = data.shape[1] if data.ndim >= 2 else 1
+        self._sheet.row_index(list(range(self._window_offsets[0], self._window_offsets[0] + nrows)))
+        self._sheet.headers(list(range(self._window_offsets[1], self._window_offsets[1] + ncols)))
+        self._sheet.reset_undos()
         self._refresh_highlight(data)
 
         shape_str = "null" if info["shape"] is None else "×".join(str(s) for s in info["shape"])
         self._info_bar.config(
             text=f" {info['path']}   shape: ({shape_str})   dtype: {info['dtype']}"
         )
-        self.event_generate("<<GraphViewChanged>>")
+        if notify_graph:
+            self.event_generate("<<GraphViewChanged>>")
 
     def _is_str_dtype(self, dtype) -> bool:
         return np.issubdtype(dtype, np.str_) or h5py.check_string_dtype(dtype) is not None
@@ -220,7 +236,7 @@ class TablePanel(ttk.Frame):
         ):
             self._clear_sheet_highlight()
             return
-        data = self._hdf.extract_2d_slice(self._current_ds_path, self.page_indices)
+        data = self._read_window()
         if self._dirty:
             try:
                 data = self._data_with_current_sheet_values(data)
@@ -282,6 +298,69 @@ class TablePanel(ttk.Frame):
             child.destroy()
         self._dim_label_refs = []
 
+    def _window_selection(self):
+        row, column = self._window_offsets
+        return slice(row, row + TABLE_WINDOW_ROWS), slice(column, column + TABLE_WINDOW_COLUMNS)
+
+    def _read_window(self):
+        rows, columns = self._window_selection()
+        return self._hdf.extract_2d_slice(
+            self._current_ds_path, self.page_indices, rows=rows, columns=columns
+        )
+
+    def _build_window_controls(self):
+        for child in self._window_frame.winfo_children():
+            child.destroy()
+        shape = (self._current_info or {}).get("shape") or ()
+        for axis, (name, limit) in enumerate(
+            (("Rows", TABLE_WINDOW_ROWS), ("Columns", TABLE_WINDOW_COLUMNS))
+        ):
+            if axis >= len(shape) or shape[axis] <= limit:
+                continue
+            start = self._window_offsets[axis]
+            frame = ttk.Frame(self._window_frame)
+            frame.pack(side="left", padx=6)
+            ttk.Label(frame, text=f"{name} {start}–{min(start + limit, shape[axis]) - 1}").pack(
+                side="left"
+            )
+            for text, target in (("◀", start - limit), ("▶", start + limit)):
+                ttk.Button(
+                    frame,
+                    text=text,
+                    width=3,
+                    command=lambda a=axis, t=target: self._set_window_start(a, t),
+                    state="normal" if 0 <= target < shape[axis] else "disabled",
+                ).pack(side="left", padx=1)
+            value = tk.StringVar(value=str(start))
+            entry = ttk.Entry(frame, textvariable=value, width=8)
+            entry.pack(side="left", padx=2)
+
+            def go(event=None, a=axis, v=value):
+                self._jump_window(a, v.get())
+
+            entry.bind("<Return>", go)
+            ttk.Button(frame, text="Go", width=3, command=go).pack(side="left")
+
+    def _jump_window(self, axis, text):
+        try:
+            self._set_window_start(axis, int(text))
+        except ValueError:
+            messagebox.showerror("Table Position", "Enter a valid zero-based index.", parent=self)
+
+    def _set_window_start(self, axis, start):
+        if not self._current_info:
+            return
+        size = self._current_info["shape"][axis]
+        if start < 0 or start >= size:
+            raise ValueError("Table position is outside the Dataset")
+        if not self._try_sync_to_cache():
+            return
+        limit = (TABLE_WINDOW_ROWS, TABLE_WINDOW_COLUMNS)[axis]
+        self._window_offsets[axis] = start // limit * limit
+        self._build_window_controls()
+        self._reload_current_slice(notify_graph=False)
+        self._update_status()
+
     def _build_dim_controls(self, shape: tuple):
         self._clear_dim_controls()
 
@@ -336,14 +415,14 @@ class TablePanel(ttk.Frame):
             arr_idx = dim_idx - 2
             sv.set(str(self._dim_indices[arr_idx]))
 
-    def _reload_current_slice(self):
+    def _reload_current_slice(self, *, notify_graph: bool = True):
         if not self._current_ds_path or not self._current_info:
             return
         self.sync_to_cache()
         self._modifications_enabled = False
         try:
-            data = self._hdf.extract_2d_slice(self._current_ds_path, tuple(self._dim_indices))
-            self._display_data(data, self._current_info)
+            data = self._read_window()
+            self._display_data(data, self._current_info, notify_graph=notify_graph)
         finally:
             self._apply_editing_state()
 
@@ -357,19 +436,34 @@ class TablePanel(ttk.Frame):
         columns_added = added.get("columns", {}).get("table", {})
         if columns or rows_deleted or rows_added or columns_added:
             if columns:
-                self._hdf.delete_columns(self._current_ds_path, list(columns))
+                self._hdf.delete_columns(
+                    self._current_ds_path, [c + self._window_offsets[1] for c in columns]
+                )
             if rows_deleted:
-                self._hdf.delete_entries(self._current_ds_path, 0, list(rows_deleted))
+                self._hdf.delete_entries(
+                    self._current_ds_path, 0, [r + self._window_offsets[0] for r in rows_deleted]
+                )
             if rows_added:
-                self._hdf.insert_entries(self._current_ds_path, 0, list(rows_added))
+                self._hdf.insert_entries(
+                    self._current_ds_path, 0, [r + self._window_offsets[0] for r in rows_added]
+                )
             if columns_added:
-                self._hdf.insert_entries(self._current_ds_path, 1, list(columns_added))
+                self._hdf.insert_entries(
+                    self._current_ds_path, 1, [c + self._window_offsets[1] for c in columns_added]
+                )
             self._current_info = self._hdf.get_dataset_info(self._current_ds_path)
             self._dirty = True
             self._sync_to_cache()
+            for axis, limit in enumerate((TABLE_WINDOW_ROWS, TABLE_WINDOW_COLUMNS)):
+                shape = self._current_info["shape"]
+                if axis < len(shape):
+                    self._window_offsets[axis] = min(
+                        self._window_offsets[axis], max(0, (shape[axis] - 1) // limit * limit)
+                    )
+            self._build_window_controls()
             self._modifications_enabled = False
             try:
-                data = self._hdf.extract_2d_slice(self._current_ds_path, self.page_indices)
+                data = self._read_window()
                 self._display_data(data, self._current_info)
                 # A structural edit affects every page; the sheet's page-only
                 # undo records cannot restore that Dataset operation safely.
@@ -463,16 +557,24 @@ class TablePanel(ttk.Frame):
             return False
 
         location = map_full_index_to_table(index)
+        if not self._try_sync_to_cache():
+            return False
+        self._window_offsets = [
+            (location.row or 0) // TABLE_WINDOW_ROWS * TABLE_WINDOW_ROWS,
+            (location.column or 0) // TABLE_WINDOW_COLUMNS * TABLE_WINDOW_COLUMNS,
+        ]
         if info["ndim"] >= 3:
-            if not self._try_sync_to_cache():
-                return False
             self._dim_indices = list(location.page_indices)
             self._build_dim_controls(info["shape"])
-            self._reload_current_slice()
+        self._build_window_controls()
+        self._reload_current_slice()
+        self._update_status()
 
         if location.row is not None and location.column is not None:
-            self._sheet.select_cell(location.row, location.column)
-            self._sheet.see(location.row, location.column)
+            row = location.row - self._window_offsets[0]
+            column = location.column - self._window_offsets[1]
+            self._sheet.select_cell(row, column)
+            self._sheet.see(row, column)
         return True
 
     def _sync_to_cache(self):
@@ -489,9 +591,12 @@ class TablePanel(ttk.Frame):
         full_data = self._hdf.read_data(info["path"])
 
         if ndim <= 2:
-            target = full_data
+            rows, columns = self._window_selection()
+            target = (
+                full_data[rows, columns] if ndim == 2 else full_data[rows] if ndim else full_data
+            )
         else:
-            idx = [slice(None), slice(None)]
+            idx = list(self._window_selection())
             for d in range(2, ndim):
                 idx.append(self._dim_indices[d - 2])
             target = full_data[tuple(idx)]
@@ -500,6 +605,7 @@ class TablePanel(ttk.Frame):
         candidate = target.copy()
         self._paste_2d_into(candidate, sheet_data, candidate.shape)
         target[...] = candidate
+        self._hdf.mark_dirty(info["path"])
 
         self._dirty = False
 
