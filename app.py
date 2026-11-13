@@ -95,6 +95,7 @@ class App:
         self._closing = False
         self._find_window: FindWindow | None = None
         self._statistics_window: StatisticsWindow | None = None
+        self._graph_window = None
         self._search_queue = Queue()
         self._search_generation = 0
         self._search_active: _SearchJob | None = None
@@ -145,6 +146,9 @@ class App:
             label="Entire Dataset", command=lambda: self._start_statistics("Entire Dataset")
         )
         self._entire_dataset_menu_index = self._statistics_menu.index("end")
+        self._statistics_menu.add_separator()
+        self._statistics_menu.add_command(label="Graph...", command=self._show_graph)
+        self._graph_menu_index = self._statistics_menu.index("end")
         menubar.add_cascade(label="Statistics", menu=self._statistics_menu)
         self.root.config(menu=menubar)
 
@@ -181,6 +185,7 @@ class App:
             on_structure_modified=self._on_structure_modified,
         )
         self.table_panel.pack(fill="both", expand=True)
+        self.table_panel.bind("<<GraphViewChanged>>", lambda _: self._graph_source_changed())
         main_pw.add(right_frame, weight=3)
 
         self.status_label = ttk.Label(self.root, anchor="w", relief="sunken", padding=(4, 2))
@@ -211,6 +216,44 @@ class App:
             self._entire_dataset_menu_index,
             state="normal" if has_dataset and not busy else "disabled",
         )
+        self._statistics_menu.entryconfigure(
+            self._graph_menu_index,
+            state="normal" if has_dataset and not busy else "disabled",
+        )
+        self._graph_source_changed()
+
+    def _show_graph(self):
+        try:
+            from graph_window import GraphWindow
+
+            if self._graph_window is None or not self._graph_window.window.winfo_exists():
+                self._graph_window = GraphWindow(self.root, self._graph_snapshot)
+            else:
+                self._graph_window.window.deiconify()
+                self._graph_window.window.lift()
+                self._graph_window.refresh()
+        except Exception as exc:
+            messagebox.showerror("Graph", str(exc), parent=self.root)
+
+    def _graph_source_changed(self):
+        graph = getattr(self, "_graph_window", None)
+        if graph is not None and graph.window.winfo_exists():
+            graph.source_changed()
+
+    def _graph_snapshot(self):
+        if self._has_background_task():
+            raise ValueError("Wait for search or statistics to finish, then refresh.")
+        info = self.table_panel.current_info
+        path = self.table_panel.current_dataset
+        if not self.hdf.is_open or not path or not info or info.get("is_null"):
+            raise ValueError("Select a numeric Dataset first.")
+        from graph_rendering import matrix_data
+
+        self.table_panel.sync_to_cache()
+        page = self.table_panel.page_indices
+        data = self.hdf.extract_2d_slice(path, page)
+        matrix_data(data)
+        return (self._file_generation, path, page, data.copy(), Path(self.hdf.filepath).name)
 
     def _has_background_task(self) -> bool:
         return (
@@ -1099,6 +1142,9 @@ class App:
         if self._check_dirty_before_action() == "cancel":
             return
         self._closing = True
+        graph = getattr(self, "_graph_window", None)
+        if graph is not None and graph.window.winfo_exists():
+            graph.close()
         self._cancel_background_tasks()
         try:
             self.hdf.close()

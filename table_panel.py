@@ -127,6 +127,7 @@ class TablePanel(ttk.Frame):
         self._clear_dim_controls()
         self._info_bar.config(text="")
         self._status_bar.config(text="")
+        self.event_generate("<<GraphViewChanged>>")
 
     def show_dataset(self, ds_path: str):
         if self._hdf is None or not self._hdf.is_open:
@@ -188,6 +189,7 @@ class TablePanel(ttk.Frame):
         self._info_bar.config(
             text=f" {info['path']}   shape: ({shape_str})   dtype: {info['dtype']}"
         )
+        self.event_generate("<<GraphViewChanged>>")
 
     def _is_str_dtype(self, dtype) -> bool:
         return np.issubdtype(dtype, np.str_) or h5py.check_string_dtype(dtype) is not None
@@ -382,6 +384,7 @@ class TablePanel(ttk.Frame):
             self._refresh_current_highlight()
         if self._on_data_modified and self._current_ds_path:
             self._on_data_modified(self._current_ds_path)
+        self.event_generate("<<GraphViewChanged>>")
 
     def _prepare_column_deletion(self, event=None):
         if not self._modifications_enabled or not self._current_ds_path:

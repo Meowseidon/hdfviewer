@@ -2,3 +2,5 @@ h5py
 numpy
 tkinterdnd2
 tksheet
+matplotlib>=3.8
+Pillow
