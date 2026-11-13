@@ -21,6 +21,7 @@ from graph_rendering import (
     Rule,
     matrix_data,
     original_index,
+    parse_reference_lines,
     preset_rules,
     render_matrix,
 )
@@ -29,6 +30,15 @@ from image_clipboard import copy_png, png_to_dib
 
 
 class ColourTests(unittest.TestCase):
+    def test_reference_coordinates_accept_numbers_and_reject_nonfinite_values(self):
+        self.assertEqual(
+            parse_reference_lines(" 1, 2,3, 2, -0.5,1e2，4 ", "x"), (1, 2, 3, -0.5, 100, 4)
+        )
+        self.assertEqual(parse_reference_lines(" , ", "y"), ())
+        for value in ("nan", "inf", "-inf", "1e999", "1;2", "one"):
+            with self.assertRaisesRegex(ValueError, "Reference y"):
+                parse_reference_lines(value, "y")
+
     def test_sign_template_preserves_exact_zero_and_nonfinite(self):
         data = np.array([[-1e-12, -0.0, 1e-12, np.nan, np.inf, -np.inf]])
         rules, scale = preset_rules(PRESETS[1])
@@ -159,6 +169,37 @@ class GraphUiTests(HiddenTkTestCase):
             self.root.update()
             time.sleep(0.01)
         self.assertTrue(self.graph._ready, self.graph.status.cget("text"))
+
+    def test_reference_lines_span_axes_without_expanding_bounds_and_export(self):
+        original_xlim = self.graph.axes.get_xlim()
+        original_ylim = self.graph.axes.get_ylim()
+        self.graph.reference_x.set("0.5,1.5,999")
+        self.graph.reference_y.set("0.25")
+        self.graph.apply()
+        self.wait_ready()
+        self.assertEqual(self.graph.axes.get_xlim(), original_xlim)
+        self.assertEqual(self.graph.axes.get_ylim(), original_ylim)
+        self.assertEqual(len(self.graph.axes.lines), 4)
+        self.assertEqual(list(self.graph.axes.lines[0].get_ydata()), [0, 1])
+        self.assertEqual(list(self.graph.axes.lines[3].get_xdata()), [0, 1])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "reference_lines.svg"
+            with patch("graph_window.filedialog.asksaveasfilename", return_value=str(path)):
+                self.graph.export()
+            self.assertIn("stroke-dasharray", path.read_text(encoding="utf-8"))
+        self.graph.transpose.set(True)
+        self.graph.apply()
+        self.wait_ready()
+        self.assertEqual(list(self.graph.axes.lines[0].get_xdata()), [0.5, 0.5])
+        self.assertEqual(list(self.graph.axes.lines[3].get_ydata()), [0.25, 0.25])
+        self.graph.refresh()
+        self.wait_ready()
+        self.assertEqual(len(self.graph.axes.lines), 4)
+        self.graph.reference_x.set("")
+        self.graph.reference_y.set("")
+        self.graph.apply()
+        self.wait_ready()
+        self.assertEqual(len(self.graph.axes.lines), 0)
 
     def test_transpose_hover_and_export_include_source(self):
         self.graph.transpose.set(True)

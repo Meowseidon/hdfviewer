@@ -180,3 +180,18 @@ def original_index(row, column, shape, page_indices=(), transpose=False):
     if len(shape) == 1:
         return (row,)
     return (row, column, *page_indices)
+
+
+def parse_reference_lines(text, axis):
+    """Parse displayed-axis coordinates; an empty field clears its lines."""
+    try:
+        values = tuple(
+            dict.fromkeys(
+                float(part.strip()) for part in text.replace("，", ",").split(",") if part.strip()
+            )
+        )
+        if not all(np.isfinite(value) for value in values):
+            raise ValueError
+    except ValueError as exc:
+        raise ValueError(f"Reference {axis}: enter finite numbers separated by commas.") from exc
+    return values

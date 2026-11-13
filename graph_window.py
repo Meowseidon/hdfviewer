@@ -14,7 +14,15 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch
 
-from graph_rendering import PRESETS, Rule, matrix_data, original_index, preset_rules, render_matrix
+from graph_rendering import (
+    PRESETS,
+    Rule,
+    matrix_data,
+    original_index,
+    parse_reference_lines,
+    preset_rules,
+    render_matrix,
+)
 from image_clipboard import copy_png
 
 
@@ -52,6 +60,8 @@ class GraphWindow:
         self.range_mode = tk.StringVar(value="Auto")
         self.minimum = tk.StringVar()
         self.maximum = tk.StringVar()
+        self.reference_x = tk.StringVar()
+        self.reference_y = tk.StringVar()
         self.header = ttk.Label(self.window, padding=8, anchor="w", justify="left")
         self.header.pack(fill="x")
         panes = ttk.PanedWindow(self.window, orient="horizontal")
@@ -104,6 +114,7 @@ class GraphWindow:
             justify="left",
         ).pack(anchor="w", pady=6)
         for text, command in (
+            ("Reference lines...", self.edit_reference_lines),
             ("Apply settings", self.apply),
             ("Refresh data", self.refresh),
             ("Copy image", self.copy_image),
@@ -154,6 +165,41 @@ class GraphWindow:
             )
         if self.rules:
             self.rule_list.selection_set(max(0, min(select, len(self.rules) - 1)))
+
+    def edit_reference_lines(self):
+        dialog = tk.Toplevel(self.window)
+        dialog.title("Reference lines")
+        dialog.transient(self.window)
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(
+            frame,
+            text="Enter coordinates separated by commas; leave blank to clear.\n"
+            "x draws vertical lines; y draws horizontal lines.\n"
+            "Coordinates follow the displayed axes, including after transpose.",
+            justify="left",
+        ).grid(row=0, columnspan=2, sticky="w", pady=(0, 8))
+        x = tk.StringVar(value=self.reference_x.get())
+        y = tk.StringVar(value=self.reference_y.get())
+        for row, label, variable in ((1, "x:", x), (2, "y:", y)):
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=4)
+            ttk.Entry(frame, textvariable=variable, width=42).grid(row=row, column=1, padx=8)
+
+        def save():
+            try:
+                parse_reference_lines(x.get(), "x")
+                parse_reference_lines(y.get(), "y")
+            except ValueError as exc:
+                messagebox.showerror("Reference lines", str(exc), parent=dialog)
+                return
+            self.reference_x.set(x.get())
+            self.reference_y.set(y.get())
+            self.apply()
+            dialog.destroy()
+
+        ttk.Button(frame, text="Apply", command=save).grid(row=3, column=1, sticky="e", pady=8)
+        ttk.Button(frame, text="Cancel", command=dialog.destroy).grid(row=3, column=0)
+        dialog.grab_set()
 
     def add_rule(self):
         self.edit_rule(new=True)
@@ -312,9 +358,11 @@ class GraphWindow:
                 limits,
                 self.shared.get(),
                 self.transpose.get(),
+                parse_reference_lines(self.reference_x.get(), "x"),
+                parse_reference_lines(self.reference_y.get(), "y"),
             )
-        except ValueError:
-            self.status.configure(text="Manual range requires numeric minimum and maximum.")
+        except ValueError as exc:
+            self.status.configure(text=f"Invalid graph settings: {exc}")
             return
         self._pending = job  # Coalesce requests; only one worker can run at a time.
         self.status.configure(text="Rendering...")
@@ -360,6 +408,12 @@ class GraphWindow:
         self.axes = self.figure.add_subplot()
         rgba = result.rgba.transpose(1, 0, 2) if transpose else result.rgba
         self.axes.imshow(rgba, origin="upper", interpolation="nearest", aspect="equal")
+        # Reference lines span the axes but must not expand the matrix bounds.
+        self.axes.set_autoscale_on(False)
+        for x in job[7]:
+            self.axes.axvline(x, color="#374151", linestyle="--", linewidth=1, zorder=3)
+        for y in job[8]:
+            self.axes.axhline(y, color="#374151", linestyle="--", linewidth=1, zorder=3)
         self.axes.set_xlabel("Row index (axis 0)" if transpose else "Column index (axis 1)")
         self.axes.set_ylabel("Column index (axis 1)" if transpose else "Row index (axis 0)")
         self.axes.set_title(
