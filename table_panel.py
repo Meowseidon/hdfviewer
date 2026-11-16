@@ -8,6 +8,7 @@ import numpy as np
 import tksheet
 
 from dataset_statistics import STATISTICS_HIGHLIGHT_KINDS, statistics_mask
+from virtual_scroll import VirtualScroll
 
 EDITING_BLOCK_BINDINGS = (
     "edit_cell",
@@ -90,12 +91,18 @@ class TablePanel(ttk.Frame):
         self._dims_frame = ttk.Frame(self)
         self._dims_frame.pack(fill="x", padx=4, pady=(0, 4))
 
-        self._window_frame = ttk.Frame(self)
-        self._window_frame.pack(fill="x", padx=4, pady=(0, 4))
+        table_frame = ttk.Frame(self)
+        table_frame.pack(fill="both", expand=True)
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
 
         self._sheet = tksheet.Sheet(
-            self,
+            table_frame,
             data=[],
+            show_x_scrollbar=False,
+            show_y_scrollbar=False,
+            empty_horizontal=0,
+            empty_vertical=0,
             show_row_index=True,
             show_header=True,
             header_height="3",
@@ -109,7 +116,15 @@ class TablePanel(ttk.Frame):
         self._sheet.extra_bindings("begin_delete_rows", lambda e: self._prepare_structure_edit(0))
         self._sheet.extra_bindings("begin_insert_rows", lambda e: self._prepare_insertion(0))
         self._sheet.extra_bindings("begin_insert_columns", lambda e: self._prepare_insertion(1))
-        self._sheet.pack(fill="both", expand=True)
+        self._sheet.grid(row=0, column=0, sticky="nsew")
+        self._virtual_scroll = VirtualScroll(
+            table_frame,
+            self._sheet,
+            self._table_shape,
+            lambda: self._window_offsets,
+            lambda: (TABLE_WINDOW_ROWS, TABLE_WINDOW_COLUMNS),
+            self._load_scroll_buffer,
+        )
 
         self._status_bar = ttk.Label(self, anchor="w", padding=(6, 2))
         self._status_bar.pack(fill="x")
@@ -128,13 +143,13 @@ class TablePanel(ttk.Frame):
         self._current_info = None
         self._dim_indices = []
         self._window_offsets = [0, 0]
-        self._build_window_controls()
         self._dirty = False
         self._editing_blocked = False
         self._sheet.enable_bindings("all")
         self._clear_dim_controls()
         self._info_bar.config(text="")
         self._status_bar.config(text="")
+        self._virtual_scroll.update()
         self.event_generate("<<GraphViewChanged>>")
 
     def show_dataset(self, ds_path: str):
@@ -170,28 +185,29 @@ class TablePanel(ttk.Frame):
             data = self._read_window()
             self._display_data(data, info)
 
-        self._build_window_controls()
         self._dirty = False
         self._apply_editing_state()
+        self._sheet.MT.set_yviews("moveto", 0)
+        self._sheet.MT.set_xviews("moveto", 0)
+        self._sheet.deselect("all")
         self._update_status()
 
     def _display_data(self, data: np.ndarray, info: dict, *, notify_graph: bool = True):
         self._clear_sheet_highlight(redraw=False)
-        self._sheet.set_sheet_data([])
         if data.ndim == 0:
-            self._sheet.set_sheet_data([[self._fmt(data.item())]])
+            rows = [[self._fmt(data.item())]]
         elif data.ndim == 1:
             if self._is_str_dtype(data.dtype):
                 rows = [[self._fmt(v)] for v in data]
             else:
                 rows = [[v] for v in data]
-            self._sheet.set_sheet_data(rows)
         elif data.ndim >= 2:
             if self._is_str_dtype(data.dtype):
                 rows = [[self._fmt(v) for v in row] for row in data]
             else:
                 rows = data.tolist()
-            self._sheet.set_sheet_data(rows)
+
+        self._sheet.set_sheet_data(rows, redraw=False)
 
         nrows = data.shape[0] if data.ndim else 1
         ncols = data.shape[1] if data.ndim >= 2 else 1
@@ -308,44 +324,45 @@ class TablePanel(ttk.Frame):
             self._current_ds_path, self.page_indices, rows=rows, columns=columns
         )
 
-    def _build_window_controls(self):
-        for child in self._window_frame.winfo_children():
-            child.destroy()
-        shape = (self._current_info or {}).get("shape") or ()
-        for axis, (name, limit) in enumerate(
-            (("Rows", TABLE_WINDOW_ROWS), ("Columns", TABLE_WINDOW_COLUMNS))
-        ):
-            if axis >= len(shape) or shape[axis] <= limit:
-                continue
-            start = self._window_offsets[axis]
-            frame = ttk.Frame(self._window_frame)
-            frame.pack(side="left", padx=6)
-            ttk.Label(frame, text=f"{name} {start}–{min(start + limit, shape[axis]) - 1}").pack(
-                side="left"
-            )
-            for text, target in (("◀", start - limit), ("▶", start + limit)):
-                ttk.Button(
-                    frame,
-                    text=text,
-                    width=3,
-                    command=lambda a=axis, t=target: self._set_window_start(a, t),
-                    state="normal" if 0 <= target < shape[axis] else "disabled",
-                ).pack(side="left", padx=1)
-            value = tk.StringVar(value=str(start))
-            entry = ttk.Entry(frame, textvariable=value, width=8)
-            entry.pack(side="left", padx=2)
+    def _table_shape(self):
+        info = self._current_info
+        if not info or info.get("is_null"):
+            return (0, 0)
+        shape = info["shape"]
+        if any(size == 0 for size in shape):
+            return (0, 0)
+        return (shape[0] if shape else 1, shape[1] if len(shape) > 1 else 1)
 
-            def go(event=None, a=axis, v=value):
-                self._jump_window(a, v.get())
-
-            entry.bind("<Return>", go)
-            ttk.Button(frame, text="Go", width=3, command=go).pack(side="left")
-
-    def _jump_window(self, axis, text):
+    def _load_scroll_buffer(self, offsets):
+        if not self._try_sync_to_cache():
+            return False
+        old_offsets = self._window_offsets
+        selected = self._sheet.get_currently_selected()
+        boxes = self._sheet.get_all_selection_boxes_with_types()
+        self._window_offsets = list(offsets)
         try:
-            self._set_window_start(axis, int(text))
-        except ValueError:
-            messagebox.showerror("Table Position", "Enter a valid zero-based index.", parent=self)
+            self._reload_current_slice(notify_graph=False)
+        except Exception as exc:
+            self._window_offsets = old_offsets
+            messagebox.showerror("Read Dataset", str(exc), parent=self)
+            return False
+        self._sheet.deselect("all")
+        nrows = len(self._sheet.MT.row_positions) - 1
+        ncols = len(self._sheet.MT.col_positions) - 1
+        dr, dc = (old_offsets[i] - offsets[i] for i in range(2))
+        for (r1, c1, r2, c2), kind in boxes:
+            r1, c1, r2, c2 = (
+                max(0, r1 + dr),
+                max(0, c1 + dc),
+                min(nrows, r2 + dr),
+                min(ncols, c2 + dc),
+            )
+            if r1 < r2 and c1 < c2:
+                self._sheet.create_selection_box(r1, c1, r2, c2, type_=kind)
+        if selected and 0 <= selected.row + dr < nrows and 0 <= selected.column + dc < ncols:
+            self._sheet.set_currently_selected(selected.row + dr, selected.column + dc)
+        self._update_status()
+        return True
 
     def _set_window_start(self, axis, start):
         if not self._current_info:
@@ -357,7 +374,6 @@ class TablePanel(ttk.Frame):
             return
         limit = (TABLE_WINDOW_ROWS, TABLE_WINDOW_COLUMNS)[axis]
         self._window_offsets[axis] = start // limit * limit
-        self._build_window_controls()
         self._reload_current_slice(notify_graph=False)
         self._update_status()
 
@@ -460,7 +476,6 @@ class TablePanel(ttk.Frame):
                     self._window_offsets[axis] = min(
                         self._window_offsets[axis], max(0, (shape[axis] - 1) // limit * limit)
                     )
-            self._build_window_controls()
             self._modifications_enabled = False
             try:
                 data = self._read_window()
@@ -566,7 +581,6 @@ class TablePanel(ttk.Frame):
         if info["ndim"] >= 3:
             self._dim_indices = list(location.page_indices)
             self._build_dim_controls(info["shape"])
-        self._build_window_controls()
         self._reload_current_slice()
         self._update_status()
 
