@@ -24,6 +24,7 @@ from graph_rendering import (
     render_matrix,
 )
 from image_clipboard import copy_png
+from page_controls import PageControls
 
 
 class GraphToolbar(NavigationToolbar2Tk):
@@ -33,8 +34,10 @@ class GraphToolbar(NavigationToolbar2Tk):
 class GraphWindow:
     """One live graph window; Tk and Matplotlib stay on the UI thread."""
 
-    def __init__(self, parent, get_snapshot):
+    def __init__(self, parent, get_snapshot, get_page_shape=None, select_page=None):
         self.get_snapshot = get_snapshot
+        self.get_page_shape = get_page_shape
+        self.select_page = select_page
         self.window = tk.Toplevel(parent)
         self.window.title("Dataset Graph")
         self.window.geometry("1250x830")
@@ -62,8 +65,13 @@ class GraphWindow:
         self.maximum = tk.StringVar()
         self.reference_x = tk.StringVar()
         self.reference_y = tk.StringVar()
-        self.header = ttk.Label(self.window, padding=8, anchor="w", justify="left")
-        self.header.pack(fill="x")
+        top = ttk.Frame(self.window, padding=8)
+        top.pack(fill="x")
+        top.columnconfigure(1, weight=1)
+        self.header = ttk.Label(top, anchor="w", justify="left", wraplength=480)
+        self.header.grid(row=0, column=0, sticky="w")
+        self.page_controls = PageControls(top, self._change_page, columns=2)
+        self.page_controls.grid(row=0, column=1, sticky="w", padx=(16, 0))
         panes = ttk.PanedWindow(self.window, orient="horizontal")
         panes.pack(fill="both", expand=True)
         controls = ttk.Frame(panes, padding=8)
@@ -304,7 +312,10 @@ class GraphWindow:
                 self.apply()
 
     def source_changed(self):
-        if self._closed or not self.follow.get():
+        if self._closed:
+            return
+        if not self.follow.get():
+            self._update_page_controls()
             return
         self._generation += 1
         self._pending = None
@@ -320,6 +331,39 @@ class GraphWindow:
             self.header.configure(
                 text=f"{filename}   /{path.strip('/')}\nSlice indices (zero-based): {page}    Shape: {data.shape or 'scalar'}    {'Live' if self.follow.get() else 'Frozen snapshot'}"
             )
+        self._update_page_controls()
+
+    def _update_page_controls(self):
+        if self.snapshot is None or self.get_page_shape is None or self.select_page is None:
+            self.page_controls.set_page((), ())
+            return
+        try:
+            shape = self.get_page_shape(self.snapshot)
+        except (ValueError, KeyError):
+            self.page_controls.set_page(
+                self.page_controls.shape, self.page_controls.page, enabled=False
+            )
+            return
+        self.page_controls.set_page(shape, self.snapshot[2])
+
+    def _change_page(self, page):
+        if self.snapshot is None or self.select_page is None:
+            return False
+        try:
+            snapshot = self.select_page(self.snapshot, page, self.follow.get())
+            if snapshot is None:
+                return False
+            matrix_data(snapshot[3])
+        except Exception as exc:
+            self.status.configure(text=f"Cannot change slice: {exc}")
+            return False
+        if self._refresh_id:
+            self.window.after_cancel(self._refresh_id)
+            self._refresh_id = None
+        self.snapshot = snapshot
+        self._update_header()
+        self.apply()
+        return True
 
     def refresh(self):
         self._refresh_id = None
@@ -334,6 +378,7 @@ class GraphWindow:
             self.figure.clear()
             self.canvas.draw_idle()
             self.header.configure(text="No plottable current view")
+            self._update_page_controls()
             self.status.configure(text=str(exc))
             return
         self._update_header()

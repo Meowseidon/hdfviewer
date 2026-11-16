@@ -228,7 +228,9 @@ class App:
             from graph_window import GraphWindow
 
             if self._graph_window is None or not self._graph_window.window.winfo_exists():
-                self._graph_window = GraphWindow(self.root, self._graph_snapshot)
+                self._graph_window = GraphWindow(
+                    self.root, self._graph_snapshot, self._graph_page_shape, self._graph_select_page
+                )
             else:
                 self._graph_window.window.deiconify()
                 self._graph_window.window.lift()
@@ -248,13 +250,40 @@ class App:
         path = self.table_panel.current_dataset
         if not self.hdf.is_open or not path or not info or info.get("is_null"):
             raise ValueError("Select a numeric Dataset first.")
+        return self._graph_snapshot_for(path, self.table_panel.page_indices)
+
+    def _graph_page_shape(self, snapshot):
+        if not self.hdf.is_open or snapshot[0] != self._file_generation:
+            raise ValueError("The graph's source file is no longer open. Refresh the graph.")
+        info = self.hdf.get_dataset_info(snapshot[1])
+        if info.get("is_null"):
+            raise ValueError("This Dataset has no slices.")
+        return info["shape"][2:]
+
+    def _graph_select_page(self, snapshot, page, follow):
+        if self._has_background_task():
+            raise ValueError("Wait for search or statistics to finish, then change slices.")
+        shape = self._graph_page_shape(snapshot)
+        if len(page) != len(shape) or any(
+            index < 0 or index >= size for index, size in zip(page, shape)
+        ):
+            raise ValueError("Slice index is outside the Dataset.")
+        if follow:
+            if snapshot[1] != self.table_panel.current_dataset:
+                raise ValueError("The current Dataset changed. Refresh the graph first.")
+            if not self.table_panel.set_page_indices(page):
+                return None
+            return self._graph_snapshot()
+        return self._graph_snapshot_for(snapshot[1], page)
+
+    def _graph_snapshot_for(self, path, page):
+        info = self.hdf.get_dataset_info(path)
         from graph_rendering import MAX_GRAPH_CELLS, matrix_data
 
         if prod(info["shape"][:2]) > MAX_GRAPH_CELLS:
             raise ValueError(f"Graph supports up to {MAX_GRAPH_CELLS:,} cells per page.")
 
         self.table_panel.sync_to_cache()
-        page = self.table_panel.page_indices
         data = self.hdf.extract_2d_slice(path, page)
         matrix_data(data)
         return (self._file_generation, path, page, data.copy(), Path(self.hdf.filepath).name)

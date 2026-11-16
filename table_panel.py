@@ -1,4 +1,3 @@
-import tkinter as tk
 from collections.abc import Callable
 from dataclasses import dataclass
 from tkinter import messagebox, ttk
@@ -8,6 +7,7 @@ import numpy as np
 import tksheet
 
 from dataset_statistics import STATISTICS_HIGHLIGHT_KINDS, statistics_mask
+from page_controls import PageControls
 from virtual_scroll import VirtualScroll
 
 EDITING_BLOCK_BINDINGS = (
@@ -75,7 +75,6 @@ class TablePanel(ttk.Frame):
         self._current_ds_path: str | None = None
         self._current_info: dict | None = None
         self._dim_indices: list[int] = []
-        self._dim_label_refs: list[tuple[tk.StringVar, int]] = []
         self._modifications_enabled: bool = False
         self._editing_blocked: bool = False
         self._dirty: bool = False
@@ -88,7 +87,7 @@ class TablePanel(ttk.Frame):
         self._info_bar = ttk.Label(self, anchor="w", padding=(6, 2))
         self._info_bar.pack(fill="x")
 
-        self._dims_frame = ttk.Frame(self)
+        self._dims_frame = PageControls(self, self.set_page_indices)
         self._dims_frame.pack(fill="x", padx=4, pady=(0, 4))
 
         table_frame = ttk.Frame(self)
@@ -310,9 +309,7 @@ class TablePanel(ttk.Frame):
             )
 
     def _clear_dim_controls(self):
-        for child in self._dims_frame.winfo_children():
-            child.destroy()
-        self._dim_label_refs = []
+        self._dims_frame.set_page((), ())
 
     def _window_selection(self):
         row, column = self._window_offsets
@@ -378,58 +375,42 @@ class TablePanel(ttk.Frame):
         self._update_status()
 
     def _build_dim_controls(self, shape: tuple):
-        self._clear_dim_controls()
-
-        ndim = len(shape)
-        for dim_idx in range(2, ndim):
-            dim_size = shape[dim_idx]
-
-            sub = ttk.Frame(self._dims_frame)
-            sub.pack(side="left", padx=6)
-
-            ttk.Label(sub, text=f"Dim {dim_idx} (size {dim_size}):").pack(side="left")
-
-            btn_prev = ttk.Button(
-                sub, text="◀", width=3, command=lambda d=dim_idx: self._dim_step(d, -1)
-            )
-            btn_prev.pack(side="left", padx=1)
-
-            sv = tk.StringVar(value=str(self._dim_indices[dim_idx - 2]) if dim_size else "—")
-            lbl = ttk.Label(
-                sub, textvariable=sv, width=5, anchor="center", font=("TkDefaultFont", 10, "bold")
-            )
-            lbl.pack(side="left", padx=2)
-
-            btn_next = ttk.Button(
-                sub, text="▶", width=3, command=lambda d=dim_idx: self._dim_step(d, 1)
-            )
-            btn_next.pack(side="left", padx=1)
-            if any(size == 0 for size in shape[2:]):
-                btn_prev.configure(state="disabled")
-                btn_next.configure(state="disabled")
-
-            self._dim_label_refs.append((sv, dim_idx))
+        self._dims_frame.set_page(shape[2:], self.page_indices)
 
     def _dim_step(self, dim_idx: int, delta: int):
+        if not self._current_info or any(size == 0 for size in self._current_info["shape"][2:]):
+            return
+        page = list(self.page_indices)
+        page[dim_idx - 2] += delta
+        if 0 <= page[dim_idx - 2] < self._current_info["shape"][dim_idx]:
+            self.set_page_indices(tuple(page))
+
+    def set_page_indices(self, page: tuple[int, ...]) -> bool:
         if not self._current_info:
-            return
-        if any(size == 0 for size in self._current_info["shape"][2:]):
-            return
-        arr_idx = dim_idx - 2
-        max_val = self._current_info["shape"][dim_idx] - 1
-        new_val = self._dim_indices[arr_idx] + delta
-        if new_val < 0 or new_val > max_val:
-            return
+            return False
+        shape = (self._current_info["shape"] or ())[2:]
+        if len(page) != len(shape) or any(
+            index < 0 or index >= size for index, size in zip(page, shape)
+        ):
+            return False
         if not self._try_sync_to_cache():
-            return
-        self._dim_indices[arr_idx] = new_val
+            self._refresh_dim_labels()
+            return False
+        previous = self._dim_indices
+        self._dim_indices = list(page)
+        try:
+            self._reload_current_slice()
+        except Exception as exc:
+            self._dim_indices = previous
+            self._refresh_dim_labels()
+            messagebox.showerror("Read Dataset", str(exc), parent=self)
+            return False
         self._refresh_dim_labels()
-        self._reload_current_slice()
+        self._update_status()
+        return True
 
     def _refresh_dim_labels(self):
-        for sv, dim_idx in self._dim_label_refs:
-            arr_idx = dim_idx - 2
-            sv.set(str(self._dim_indices[arr_idx]))
+        self._dims_frame.set_page(self._current_info["shape"][2:], self.page_indices)
 
     def _reload_current_slice(self, *, notify_graph: bool = True):
         if not self._current_ds_path or not self._current_info:

@@ -56,8 +56,8 @@ class ColourTests(unittest.TestCase):
         result = render_matrix(np.array([[-100, -1, 1, 100]]), rules, scale)
         self.assertEqual(len(result.scales), 2)
         self.assertEqual([(s[1].vmin, s[1].vmax) for s in result.scales], [(1, 100), (1, 100)])
-        np.testing.assert_allclose(result.rgba[0, 0], colormaps["Reds"](1.0))
-        np.testing.assert_allclose(result.rgba[0, 3], colormaps["Blues"](1.0))
+        np.testing.assert_allclose(result.rgba[0, 0], colormaps["Blues"](1.0))
+        np.testing.assert_allclose(result.rgba[0, 3], colormaps["Reds"](1.0))
         result = render_matrix(np.array([[-(2**63), -1]], dtype=np.int64), rules, scale)
         self.assertEqual(result.counts["Log10 domain"], 0)
         self.assertTrue(np.isfinite(result.rgba).all())
@@ -84,8 +84,8 @@ class ColourTests(unittest.TestCase):
 
     def test_manual_range_clips_and_validates(self):
         result = render_matrix(np.array([[-2.0, 0.0, 2.0]]), [Rule("All")], limits=(-1, 1))
-        np.testing.assert_allclose(result.rgba[0, 0], colormaps["Blues"](0.0))
-        np.testing.assert_allclose(result.rgba[0, 2], colormaps["Blues"](1.0))
+        np.testing.assert_allclose(result.rgba[0, 0], colormaps["Reds"](0.0))
+        np.testing.assert_allclose(result.rgba[0, 2], colormaps["Reds"](1.0))
         for limits in ((0, 1), (-1, 1), (1, 1), (10, 1), (1, np.inf)):
             with self.assertRaises(ValueError):
                 render_matrix(np.ones((2, 3)), [Rule()], "Log10", limits)

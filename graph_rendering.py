@@ -26,7 +26,7 @@ class Rule:
     operator: str = ">"
     threshold: float = 0
     mode: str = "Colormap"
-    color: str = "Blues"
+    color: str = "Reds"
     absolute: bool = False
     enabled: bool = True
 
@@ -54,7 +54,7 @@ def preset_rules(name):
         return [
             Rule(absolute=True),
             Rule("=", mode="Solid", color="#FFF0A6"),
-            Rule("<", color="Reds", absolute=True),
+            Rule("<", color="Blues", absolute=True),
         ], "Log10"
     if name == PRESETS[2]:
         return [Rule("All", color="viridis")], "Linear"
