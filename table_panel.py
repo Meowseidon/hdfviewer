@@ -137,7 +137,7 @@ class TablePanel(ttk.Frame):
         self.sync_to_cache()
         self.clear_highlight()
         self._modifications_enabled = False
-        self._sheet.set_sheet_data([])
+        self._set_sheet_buffer([], 0, 0)
         self._current_ds_path = None
         self._current_info = None
         self._dim_indices = []
@@ -206,12 +206,9 @@ class TablePanel(ttk.Frame):
             else:
                 rows = data.tolist()
 
-        self._sheet.set_sheet_data(rows, redraw=False)
-
         nrows = data.shape[0] if data.ndim else 1
         ncols = data.shape[1] if data.ndim >= 2 else 1
-        self._sheet.row_index(list(range(self._window_offsets[0], self._window_offsets[0] + nrows)))
-        self._sheet.headers(list(range(self._window_offsets[1], self._window_offsets[1] + ncols)))
+        self._set_sheet_buffer(rows, nrows, ncols)
         self._sheet.reset_undos()
         self._refresh_highlight(data)
 
@@ -221,6 +218,13 @@ class TablePanel(ttk.Frame):
         )
         if notify_graph:
             self.event_generate("<<GraphViewChanged>>")
+
+    def _set_sheet_buffer(self, rows: list[list], nrows: int, ncols: int):
+        row, column = self._window_offsets
+        # tksheet includes the current index and headers when sizing new data.
+        self._sheet.row_index(list(range(row, row + nrows)), show_index_if_not_sheet=False)
+        self._sheet.headers(list(range(column, column + ncols)), show_headers_if_not_sheet=False)
+        self._sheet.set_sheet_data(rows, redraw=False)
 
     def _is_str_dtype(self, dtype) -> bool:
         return np.issubdtype(dtype, np.str_) or h5py.check_string_dtype(dtype) is not None

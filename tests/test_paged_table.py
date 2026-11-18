@@ -23,6 +23,7 @@ class PagedTableTests(CrudFixture):
         self.panel._set_window_start(0, 4)
         self.panel._set_window_start(1, 4)
         self.assertEqual(self.sheet.get_sheet_data(), [[int(self.values[4, 4, 0])]])
+        self.assertEqual(self.sheet.sheet_display_dimensions(), (1, 1))
         self.assertEqual(self.sheet.row_index(), [4])
         self.assertEqual(self.sheet.headers(), [4])
         self.assertIsNone(self.app.hdf.get_cached_data("paged"))

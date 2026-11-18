@@ -11,6 +11,22 @@ from search import DATA_SEARCH, NAME_SEARCH
 class CrudRegressionTests(CrudFixture):
     """Persisted behavior for defects reported in the CRUD audit."""
 
+    def test_switch_to_single_element_dataset_resizes_grid_immediately(self):
+        with self.app.hdf._writable_file():
+            self.app.hdf._file["group/CollisionOrder"] = np.array([1], dtype=np.int32)
+        self.select("group/matrix")
+        self.assertEqual(self.sheet.sheet_display_dimensions(), (3, 4))
+
+        self.select("group/CollisionOrder")
+        self.assertEqual(self.panel.current_info["shape"], (1,))
+        self.assertEqual(self.sheet.sheet_display_dimensions(), (1, 1))
+        self.assertEqual(self.sheet.row_index(), [0])
+        self.assertEqual(self.sheet.headers(), [0])
+        self.assertEqual(self.sheet.get_sheet_data(), [[1]])
+
+        self.panel.clear()
+        self.assertEqual(self.sheet.sheet_display_dimensions(), (0, 0))
+
     def test_update_page_then_next_preserves_other_pages(self):
         self.select("group/volume")
         self.edit(0, 0, "999")
