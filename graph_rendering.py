@@ -6,6 +6,8 @@ import numpy as np
 from matplotlib import colormaps
 from matplotlib.colors import LogNorm, Normalize, to_rgba
 
+from i18n import msg
+
 OPERATORS = {
     ">": np.greater,
     ">=": np.greater_equal,
@@ -33,9 +35,9 @@ class Rule:
     @property
     def label(self):
         return (
-            "All finite values"
+            msg("All finite values")
             if self.operator == "All"
-            else f"data {self.operator} {self.threshold:g}"
+            else msg("data {0} {1:g}", self.operator, self.threshold)
         )
 
 
@@ -58,32 +60,32 @@ def preset_rules(name):
         ], "Log10"
     if name == PRESETS[2]:
         return [Rule("All", color="viridis")], "Linear"
-    raise ValueError("Unknown graph preset")
+    raise ValueError(msg("Unknown graph preset"))
 
 
 def matrix_data(data):
     array = np.asarray(data)
     if array.dtype.kind not in "biuf":
-        raise ValueError("Graph supports integer, floating-point and boolean data only.")
+        raise ValueError(msg("Graph supports integer, floating-point and boolean data only."))
     if array.ndim > 2:
-        raise ValueError("Graph needs a single current page.")
+        raise ValueError(msg("Graph needs a single current page."))
     if not array.size:
-        raise ValueError("This Dataset has no cells to plot.")
+        raise ValueError(msg("This Dataset has no cells to plot."))
     if array.size > MAX_GRAPH_CELLS:
-        raise ValueError(f"Graph supports up to {MAX_GRAPH_CELLS:,} cells per page.")
+        raise ValueError(msg("Graph supports up to {0:,} cells per page.", MAX_GRAPH_CELLS))
     return array.reshape((1, 1) if array.ndim == 0 else (-1, 1)) if array.ndim < 2 else array
 
 
 def render_matrix(data, rules, scale="Linear", limits=None, shared=True):
     array = matrix_data(data)
     if scale not in ("Linear", "Log10"):
-        raise ValueError("Unknown colour scale")
+        raise ValueError(msg("Unknown colour scale"))
     if limits is not None:
         low, high = limits
         if not np.isfinite([low, high]).all() or low >= high:
-            raise ValueError("Manual range needs finite minimum < maximum.")
+            raise ValueError(msg("Manual range needs finite minimum < maximum."))
         if scale == "Log10" and low <= 0:
-            raise ValueError("Log10 range must be strictly positive.")
+            raise ValueError(msg("Log10 range must be strictly positive."))
     finite = np.isfinite(array)
     remaining = finite.copy()
     rgba = np.empty((*array.shape, 4), dtype=np.float32)
@@ -96,9 +98,9 @@ def render_matrix(data, rules, scale="Linear", limits=None, shared=True):
         if not rule.enabled:
             continue
         if not np.isfinite(rule.threshold):
-            raise ValueError("Rule threshold must be finite.")
+            raise ValueError(msg("Rule threshold must be finite."))
         if rule.operator != "All" and rule.operator not in OPERATORS:
-            raise ValueError("Unknown comparison")
+            raise ValueError(msg("Unknown comparison"))
         mask = (
             remaining.copy()
             if rule.operator == "All"
@@ -106,7 +108,7 @@ def render_matrix(data, rules, scale="Linear", limits=None, shared=True):
         )
         remaining[mask] = False
         count = int(mask.sum())
-        label = f"{rule.label} ({count:,})"
+        label = msg("{0} ({1:,})", rule.label, count)
         if rule.mode == "Solid":
             color = to_rgba(rule.color)
             rgba[mask] = color
@@ -125,7 +127,7 @@ def render_matrix(data, rules, scale="Linear", limits=None, shared=True):
             mask[mask.copy()] = valid
             layers.append((mask, values[valid], cmap, label, rule.absolute))
         else:
-            raise ValueError("Unknown colouring mode")
+            raise ValueError(msg("Unknown colouring mode"))
     magnitude_values = [v for _, v, _, _, absolute in layers if absolute and v.size]
     shared_limits = None
     if shared and magnitude_values:
@@ -145,22 +147,26 @@ def render_matrix(data, rules, scale="Linear", limits=None, shared=True):
         if low == high:
             # A constant layer uses a middle shade with an explicit constant label.
             rgba[mask] = cmap(0.6)
-            legend.append((f"{label}: {'|data|' if absolute else 'data'} = {low:g}", cmap(0.6)))
+            legend.append(
+                (msg("{0}: {1} = {2:g}", label, "|data|" if absolute else "data", low), cmap(0.6))
+            )
             continue
         norm = (
             LogNorm(low, high, clip=True) if scale == "Log10" else Normalize(low, high, clip=True)
         )
         rgba[mask] = cmap(norm(values))
-        scales.append((cmap, norm, f"{label}\n{'|data|' if absolute else 'data'} · {scale}"))
+        scales.append(
+            (cmap, norm, msg("{0}\n{1} · {2}", label, "|data|" if absolute else "data", msg(scale)))
+        )
     unmatched = int(remaining.sum())
     invalid = int((~finite).sum())
     for count, label, color in (
-        (unmatched, "Unmatched", UNMATCHED_COLOR),
-        (invalid, "NaN / Inf", INVALID_COLOR),
-        (domain_count, "Outside Log10 domain", LOG_DOMAIN_COLOR),
+        (unmatched, msg("Unmatched"), UNMATCHED_COLOR),
+        (invalid, msg("NaN / Inf"), INVALID_COLOR),
+        (domain_count, msg("Outside Log10 domain"), LOG_DOMAIN_COLOR),
     ):
         if count:
-            legend.append((f"{label} ({count:,})", to_rgba(color)))
+            legend.append((msg("{0} ({1:,})", label, count), to_rgba(color)))
     counts = {
         "Positive": int(((array > 0) & finite).sum()),
         "Zero": int(((array == 0) & finite).sum()),
@@ -193,5 +199,7 @@ def parse_reference_lines(text, axis):
         if not all(np.isfinite(value) for value in values):
             raise ValueError
     except ValueError as exc:
-        raise ValueError(f"Reference {axis}: enter finite numbers separated by commas.") from exc
+        raise ValueError(
+            msg("Reference {0}: enter finite numbers separated by commas.", axis)
+        ) from exc
     return values

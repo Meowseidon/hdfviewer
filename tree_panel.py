@@ -1,5 +1,5 @@
-import tkinter as tk
-from tkinter import ttk
+from i18n import msg
+from localized_ui import tk, ttk
 
 
 class TreePanel(ttk.Frame):
@@ -46,20 +46,20 @@ class TreePanel(ttk.Frame):
         self.tree.bind("<F2>", self._rename_selected)
         self._context_menu = tk.Menu(self, tearoff=False)
         self._copy_index = self._add_menu_command(
-            "Copy", accelerator="Ctrl+C", command=self._copy_selected
+            msg("Copy"), accelerator="Ctrl+C", command=self._copy_selected
         )
         self._paste_index = self._add_menu_command(
-            "Paste", accelerator="Ctrl+V", command=self._paste_selected
+            msg("Paste"), accelerator="Ctrl+V", command=self._paste_selected
         )
         self._context_menu.add_separator()
         self._new_group_index = self._add_menu_command(
-            "New Group...", command=self._new_group_selected
+            msg("New Group..."), command=self._new_group_selected
         )
         self._rename_index = self._add_menu_command(
-            "Rename...", accelerator="F2", command=self._rename_selected
+            msg("Rename..."), accelerator="F2", command=self._rename_selected
         )
         self._context_menu.add_separator()
-        self._delete_index = self._add_menu_command("Delete...", command=self._delete_selected)
+        self._delete_index = self._add_menu_command(msg("Delete..."), command=self._delete_selected)
 
     def _add_menu_command(self, label: str, **kwargs) -> int:
         self._context_menu.add_command(label=label, **kwargs)
@@ -148,7 +148,7 @@ class TreePanel(ttk.Frame):
                 node_id = self.tree.insert(
                     parent_iid or "",
                     "end",
-                    text=f"  {child['name']}",
+                    text=msg("  {0}", child["name"]),
                     image="",
                     open=False,
                     tags=(child["path"], "group"),
@@ -156,7 +156,7 @@ class TreePanel(ttk.Frame):
                 self.tree.insert(node_id, "end", text="")  # dummy child for expand arrow
             else:
                 shape_str = self._format_shape(child["shape"])
-                label = f"  {child['name']}  [{shape_str}]"
+                label = msg("  {0}  [{1}]", child["name"], shape_str)
                 self.tree.insert(
                     parent_iid or "", "end", text=label, tags=(child["path"], "dataset")
                 )

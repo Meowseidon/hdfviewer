@@ -12,6 +12,7 @@ from threading import Event
 import h5py
 import numpy as np
 
+from i18n import error_text, msg
 from search import iter_block_slices
 
 VERIFY_BLOCK_BYTES = 16 * 1024 * 1024
@@ -38,7 +39,7 @@ class RepairScan:
 
 def _check_cancel(cancel_event: Event | None):
     if cancel_event is not None and cancel_event.is_set():
-        raise RepairCancelled("Repair cancelled; no result was published.")
+        raise RepairCancelled(msg("Repair cancelled; no result was published."))
 
 
 def _has_references(dtype: np.dtype) -> bool:
@@ -56,13 +57,15 @@ def _has_references(dtype: np.dtype) -> bool:
 def _check_object(obj):
     for name in obj.attrs:
         if _has_references(obj.attrs.get_id(name).dtype):
-            raise ValueError(f"Object/region references in attribute '{name}' are unsupported")
+            raise ValueError(
+                msg("Object/region references in attribute '{0}' are unsupported", name)
+            )
         obj.attrs[name]
     if isinstance(obj, h5py.Dataset):
         if _has_references(obj.dtype):
-            raise ValueError("Object/region reference Datasets are unsupported")
+            raise ValueError(msg("Object/region reference Datasets are unsupported"))
         if obj.is_virtual or obj.external:
-            raise ValueError("Virtual/external-storage Datasets are unsupported")
+            raise ValueError(msg("Virtual/external-storage Datasets are unsupported"))
         obj.shape
         obj.id.get_storage_size()
 
@@ -84,7 +87,7 @@ def scan_hdf(
         def walk(path):
             nonlocal objects
             _check_cancel(cancel_event)
-            on_progress(f"Scanning /{path}")
+            on_progress(msg("Scanning /{0}", path))
             try:
                 obj = hdf[path] if path else hdf
                 _check_object(obj)
@@ -100,19 +103,21 @@ def scan_hdf(
                         try:
                             link = obj.get(name, getlink=True)
                         except Exception as exc:
-                            issues.append(RepairIssue("/" + child, str(exc)))
+                            issues.append(RepairIssue("/" + child, error_text(exc)))
                             continue
                         if isinstance(link, h5py.HardLink):
                             walk(child)
             except RepairCancelled:
                 raise
             except Exception as exc:
-                issues.append(RepairIssue("/" + path, str(exc)))
+                issues.append(RepairIssue("/" + path, error_text(exc)))
 
         walk("")
     after = source_path.stat()
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-        raise RuntimeError("Source changed while scanning; scan it again after writing has stopped")
+        raise RuntimeError(
+            msg("Source changed while scanning; scan it again after writing has stopped")
+        )
     return RepairScan(str(source_path), after.st_size, after.st_mtime_ns, tuple(issues), objects)
 
 
@@ -129,7 +134,14 @@ def _hash_file(path: Path, cancel_event, on_progress):
             if not block:
                 break
             digest.update(block)
-            on_progress(f"Hashing {path.name}: {stream.tell():,} / {path.stat().st_size:,} bytes")
+            on_progress(
+                msg(
+                    "Hashing {0}: {1:,} / {2:,} bytes",
+                    path.name,
+                    stream.tell(),
+                    path.stat().st_size,
+                )
+            )
     return digest.hexdigest()
 
 
@@ -158,16 +170,16 @@ def _update_digest(digest, value):
 
 def _verify_attrs(left, right):
     if set(left.attrs) != set(right.attrs):
-        raise ValueError("Attribute names differ")
+        raise ValueError(msg("Attribute names differ"))
     for name in left.attrs:
         a, b = left.attrs.get_id(name), right.attrs.get_id(name)
         if a.shape != b.shape or a.get_type() != b.get_type():
-            raise ValueError(f"Attribute type/shape differs: {name}")
+            raise ValueError(msg("Attribute type/shape differs: {0}", name))
         hashes = [hashlib.sha256(), hashlib.sha256()]
         for digest, value in zip(hashes, (left.attrs[name], right.attrs[name])):
             _update_digest(digest, value)
         if hashes[0].digest() != hashes[1].digest():
-            raise ValueError(f"Attribute value differs: {name}")
+            raise ValueError(msg("Attribute value differs: {0}", name))
 
 
 def rebuild_hdf(
@@ -185,7 +197,7 @@ def rebuild_hdf(
     report_path = target_path.with_name(target_path.name + ".repair.json")
     if target_path == source_path or target_path.exists() or report_path.exists():
         raise ValueError(
-            "Choose a new output filename; the source and existing files cannot be overwritten"
+            msg("Choose a new output filename; the source and existing files cannot be overwritten")
         )
     requested_paths = tuple(sorted({item.strip().strip("/") for item in exclusions}))
     excluded_paths = tuple(
@@ -197,7 +209,7 @@ def rebuild_hdf(
         not item or any(part in ("", ".", "..") for part in item.split("/"))
         for item in excluded_paths
     ):
-        raise ValueError("Exclusions must be absolute object paths below the root Group")
+        raise ValueError(msg("Exclusions must be absolute object paths below the root Group"))
     scan = scan or scan_hdf(str(source_path), cancel_event=cancel_event, on_progress=on_progress)
     before = source_path.stat()
     if (scan.source, scan.size, scan.mtime_ns) != (
@@ -205,13 +217,16 @@ def rebuild_hdf(
         before.st_size,
         before.st_mtime_ns,
     ):
-        raise RuntimeError("Source changed since scanning; scan it again")
+        raise RuntimeError(msg("Source changed since scanning; scan it again"))
     unresolved = [
         issue.path for issue in scan.issues if not _excluded(issue.path.strip("/"), excluded_paths)
     ]
     if unresolved:
         raise ValueError(
-            "Unreadable/unsupported paths must be explicitly excluded: " + ", ".join(unresolved)
+            msg(
+                "Unreadable/unsupported paths must be explicitly excluded: {0}",
+                ", ".join(unresolved),
+            )
         )
     source_hash = _hash_file(source_path, cancel_event, on_progress)
     fd, temporary = tempfile.mkstemp(prefix=".hdf-rebuild-", suffix=".h5", dir=target_path.parent)
@@ -234,7 +249,7 @@ def rebuild_hdf(
             for path in excluded_paths:
                 parent, _, name = path.rpartition("/")
                 if original[parent or "/"].get(name, getlink=True) is None:
-                    raise ValueError(f"Excluded path does not exist: /{path}")
+                    raise ValueError(msg("Excluded path does not exist: /{0}", path))
             seen = {h5py.h5o.get_info(original.id).addr: "/"}
             retained = [""]
 
@@ -249,7 +264,7 @@ def rebuild_hdf(
                     child = f"{path}/{name}" if path else name
                     if _excluded(child, excluded_paths):
                         continue
-                    on_progress(f"Copying /{child}")
+                    on_progress(msg("Copying /{0}", child))
                     link = left.get(name, getlink=True)
                     if isinstance(link, (h5py.SoftLink, h5py.ExternalLink)):
                         right[name] = link
@@ -273,7 +288,7 @@ def rebuild_hdf(
                         try:
                             original.copy(obj, right, name=name)
                         except Exception as exc:
-                            raise RuntimeError(f"Cannot copy /{child}: {exc}") from exc
+                            raise RuntimeError(msg("Cannot copy /{0}: {1}", child, exc)) from exc
 
             copy_group(original, rebuilt, "")
             rebuilt.flush()
@@ -283,17 +298,17 @@ def rebuild_hdf(
             address_map = {}
             for path in retained:
                 _check_cancel(cancel_event)
-                on_progress(f"Verifying /{path}")
+                on_progress(msg("Verifying /{0}", path))
                 left, right = original[path or "/"], rebuilt[path or "/"]
                 try:
                     if type(left) is not type(right):
-                        raise ValueError("Object type differs")
+                        raise ValueError(msg("Object type differs"))
                     src_address, dst_address = (
                         h5py.h5o.get_info(left.id).addr,
                         h5py.h5o.get_info(right.id).addr,
                     )
                     if address_map.setdefault(src_address, dst_address) != dst_address:
-                        raise ValueError("Hard-link identity differs")
+                        raise ValueError(msg("Hard-link identity differs"))
                     _verify_attrs(left, right)
                     if isinstance(left, h5py.Group):
                         expected = {
@@ -302,7 +317,7 @@ def rebuild_hdf(
                             if not _excluded(f"{path}/{name}".lstrip("/"), excluded_paths)
                         }
                         if expected != set(right):
-                            raise ValueError("Group members differ")
+                            raise ValueError(msg("Group members differ"))
                         for name in expected:
                             a, b = left.get(name, getlink=True), right.get(name, getlink=True)
                             if (
@@ -310,10 +325,10 @@ def rebuild_hdf(
                                 or getattr(a, "path", None) != getattr(b, "path", None)
                                 or getattr(a, "filename", None) != getattr(b, "filename", None)
                             ):
-                                raise ValueError(f"Link differs: {name}")
+                                raise ValueError(msg("Link differs: {0}", name))
                     elif isinstance(left, h5py.Dataset):
                         if left.shape != right.shape or left.id.get_type() != right.id.get_type():
-                            raise ValueError("Dataset type/shape differs")
+                            raise ValueError(msg("Dataset type/shape differs"))
                         for prop in (
                             "chunks",
                             "maxshape",
@@ -324,7 +339,7 @@ def rebuild_hdf(
                             "scaleoffset",
                         ):
                             if getattr(left, prop) != getattr(right, prop):
-                                raise ValueError(f"Dataset storage setting differs: {prop}")
+                                raise ValueError(msg("Dataset storage setting differs: {0}", prop))
                         hashes = [hashlib.sha256(), hashlib.sha256()]
                         if left.shape is not None:
                             elements = (
@@ -338,7 +353,9 @@ def rebuild_hdf(
                                 _update_digest(a, left[selector])
                                 _update_digest(b, right[selector])
                                 if a.digest() != b.digest():
-                                    raise ValueError(f"Dataset content differs at {selector}")
+                                    raise ValueError(
+                                        msg("Dataset content differs at {0}", selector)
+                                    )
                                 hashes[0].update(a.digest())
                                 hashes[1].update(b.digest())
                         report["datasets"].append(
@@ -350,16 +367,16 @@ def rebuild_hdf(
                             }
                         )
                     elif left.id != right.id:
-                        raise ValueError("Named datatype differs")
+                        raise ValueError(msg("Named datatype differs"))
                 except Exception as exc:
-                    raise RuntimeError(f"Verification failed at /{path}: {exc}") from exc
+                    raise RuntimeError(msg("Verification failed at /{0}: {1}", path, exc)) from exc
         final_hash = _hash_file(source_path, cancel_event, on_progress)
         after = source_path.stat()
         if final_hash != source_hash or (before.st_size, before.st_mtime_ns) != (
             after.st_size,
             after.st_mtime_ns,
         ):
-            raise RuntimeError("Source changed during rebuilding; result was discarded")
+            raise RuntimeError(msg("Source changed during rebuilding; result was discarded"))
         report.update(
             source_unchanged=True,
             dataset_count=len(report["datasets"]),

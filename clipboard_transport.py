@@ -26,6 +26,7 @@ from hdf_clipboard import (
     capture_object,
 )
 from hdf_io import HdfManager
+from i18n import msg
 
 PREFIX = "HDFVIEWER-CLIPBOARD:"
 VERSION = 1
@@ -64,15 +65,15 @@ def parse_token(text: str | None) -> ClipboardToken | None:
     try:
         payload = json.loads(text[len(PREFIX) :])
     except (TypeError, ValueError) as exc:
-        raise ClipboardError("The HDF clipboard data is not readable") from exc
+        raise ClipboardError(msg("The HDF clipboard data is not readable")) from exc
     if not isinstance(payload, dict) or payload.get("version") != VERSION:
-        raise ClipboardError("The HDF clipboard data uses an unsupported version")
+        raise ClipboardError(msg("The HDF clipboard data uses an unsupported version"))
     name = payload.get("name")
     if not isinstance(name, str) or not name or "/" in name:
-        raise ClipboardError("The HDF clipboard object name is invalid")
+        raise ClipboardError(msg("The HDF clipboard object name is invalid"))
     path = Path(str(payload.get("path", "")))
     if not _inside_spool(path):
-        raise ClipboardError("The HDF clipboard file is outside the temporary folder")
+        raise ClipboardError(msg("The HDF clipboard file is outside the temporary folder"))
     try:
         created = float(payload.get("created", 0) or 0)
     except (TypeError, ValueError):
@@ -114,7 +115,7 @@ def _publish_file(item: ClipboardObject) -> Path:
 def publish(item: ClipboardObject) -> str:
     """Write item to the spool and return the text to put on the clipboard."""
     if not isinstance(item, (ClipboardGroup, ClipboardDataset)):
-        raise ClipboardError("Only Groups and Datasets can be shared between windows")
+        raise ClipboardError(msg("Only Groups and Datasets can be shared between windows"))
     path = _publish_file(item)
     try:
         payload = {
@@ -134,14 +135,18 @@ def load(text: str | None) -> ClipboardObject:
     """Rebuild an in-memory clipboard item from a system clipboard token."""
     token = parse_token(text)
     if token is None:
-        raise ClipboardError("The clipboard does not contain an HDF object")
+        raise ClipboardError(msg("The clipboard does not contain an HDF object"))
     path = Path(token.path)
     if not path.is_file():
-        raise ClipboardError("The copied HDF data is no longer available; copy the object again")
+        raise ClipboardError(
+            msg("The copied HDF data is no longer available; copy the object again")
+        )
     try:
         with h5py.File(path, "r") as hdf:
             if token.name not in hdf:
-                raise ClipboardError("The copied HDF object is missing from its temporary file")
+                raise ClipboardError(
+                    msg("The copied HDF object is missing from its temporary file")
+                )
             root = hdf[token.name]
 
             def read_data(display_path: str) -> np.ndarray:
@@ -153,7 +158,7 @@ def load(text: str | None) -> ClipboardObject:
     except ClipboardError:
         raise
     except Exception as exc:
-        raise ClipboardError(f"Cannot read the copied HDF data: {exc}") from exc
+        raise ClipboardError(msg("Cannot read the copied HDF data: {0}", exc)) from exc
 
 
 def cleanup_spool(exempt_path: str | None = None, max_age_seconds: int = SPOOL_MAX_AGE_SECONDS):

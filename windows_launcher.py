@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from i18n import msg
+
 _SOURCE = r"""
 using System;
 using System.Diagnostics;
@@ -24,6 +26,20 @@ using System.Windows.Forms;
 
 internal static class HdfViewerLauncher
 {
+    private static bool UseEnglish()
+    {
+        try
+        {
+            string path = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "hdfviewer", "settings.json");
+            var settings = new System.Web.Script.Serialization.JavaScriptSerializer()
+                .Deserialize<System.Collections.Generic.Dictionary<string, object>>(File.ReadAllText(path));
+            return settings.ContainsKey("language") && "en".Equals(settings["language"]);
+        }
+        catch { return false; }
+    }
+
     private static string Quote(string value)
     {
         var output = new StringBuilder("\"");
@@ -45,14 +61,17 @@ internal static class HdfViewerLauncher
     [STAThread]
     private static int Main(string[] args)
     {
+        bool english = UseEnglish();
         try
         {
             string python = @"@@PYTHON@@";
             string script = @"@@SCRIPT@@";
             if (!File.Exists(python) || !File.Exists(script))
                 throw new FileNotFoundException(
+                    english ?
                     "The Python environment or main.py has moved. " +
-                    "Run hdfviewer from its new location and register it again.");
+                    "Run hdfviewer from its new location and register it again." :
+                    "Python 环境或 main.py 已移动。请从新位置运行 hdfviewer 并重新注册文件关联。");
             var arguments = new StringBuilder(Quote(script));
             foreach (string arg in args)
                 arguments.Append(" ").Append(Quote(arg));
@@ -67,7 +86,7 @@ internal static class HdfViewerLauncher
         }
         catch (Exception error)
         {
-            MessageBox.Show(error.Message, "hdfviewer launch failed",
+            MessageBox.Show(error.Message, english ? "hdfviewer launch failed" : "hdfviewer 启动失败",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
@@ -80,7 +99,7 @@ def build_launcher(python, script, target):
     """Compile with the Windows .NET Framework compiler; no downloads or elevation."""
     python, script, target = Path(python), Path(script), Path(target)
     if not python.is_file() or not script.is_file():
-        raise OSError("Cannot find pythonw.exe or main.py for this installation.")
+        raise OSError(msg("Cannot find pythonw.exe or main.py for this installation."))
     windows = Path(os.environ.get("WINDIR", r"C:\Windows"))
     candidates = [
         windows / "Microsoft.NET" / framework / "v4.0.30319" / "csc.exe"
@@ -89,8 +108,9 @@ def build_launcher(python, script, target):
     compiler = next((path for path in candidates if path.is_file()), None)
     if compiler is None:
         raise OSError(
-            "The Windows .NET Framework compiler is unavailable. "
-            "Use the packaged hdfviewer.exe to register the default application."
+            msg(
+                "The Windows .NET Framework compiler is unavailable. Use the packaged hdfviewer.exe to register the default application."
+            )
         )
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
@@ -108,6 +128,7 @@ def build_launcher(python, script, target):
                 "/nologo",
                 "/target:winexe",
                 "/reference:System.Windows.Forms.dll",
+                "/reference:System.Web.Extensions.dll",
                 "/out:" + str(executable),
                 str(source),
             ],
@@ -118,6 +139,6 @@ def build_launcher(python, script, target):
         )
         if result.returncode != 0:
             details = (result.stdout + result.stderr).decode(errors="replace")
-            raise OSError("Cannot build the hdfviewer launcher:\n" + details)
+            raise OSError(msg("Cannot build the hdfviewer launcher:\n{0}", details))
         os.replace(executable, target)
     return target.resolve()

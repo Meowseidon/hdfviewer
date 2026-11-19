@@ -1,10 +1,8 @@
 import threading
-import tkinter as tk
 from dataclasses import dataclass
 from math import prod
 from pathlib import Path
 from queue import Empty, Queue
-from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import tkinterdnd2
 from tkinterdnd2 import TkinterDnD
@@ -17,6 +15,8 @@ from edit_state import EditState
 from find_window import FindWindow
 from hdf_clipboard import ClipboardDataset, ClipboardObject
 from hdf_io import HdfManager
+from i18n import error_text, get_language, msg, set_language, subscribe
+from localized_ui import TitleMixin, filedialog, messagebox, simpledialog, tk, ttk
 from repair_window import RepairWindow
 from search import (
     MAX_SEARCH_RESULTS,
@@ -68,15 +68,23 @@ def _format_bytes(size: int) -> str:
     value = float(size)
     for unit in ("bytes", "KB", "MB", "GB", "TB"):
         if value < 1024 or unit == "TB":
-            return f"{value:.0f} {unit}" if unit == "bytes" else f"{value:.1f} {unit}"
+            return (
+                msg("{0:.0f} {1}", value, msg(unit))
+                if unit == "bytes"
+                else msg("{0:.1f} {1}", value, unit)
+            )
         value /= 1024
-    return f"{size} bytes"
+    return msg("{0} bytes", size)
+
+
+class ViewerRoot(TitleMixin, TkinterDnD.Tk):
+    pass
 
 
 class App:
     def __init__(self):
-        self.root = TkinterDnD.Tk()
-        self.root.title("HDF Viewer/Editor")
+        self.root = ViewerRoot()
+        self.root.title(msg("HDF Viewer/Editor"))
         self.root.geometry("1200x750")
         self.root.minsize(800, 500)
         try:
@@ -109,6 +117,7 @@ class App:
         self._background_editing_blocked = False
         self._background_poll_id = None
         self._build_menu()
+        subscribe(self._language_changed)
         self._build_main_area()
         self._update_statistics_menu_state()
 
@@ -124,47 +133,81 @@ class App:
     def _build_menu(self):
         menubar = tk.Menu(self.root)
         file_menu = tk.Menu(menubar, tearoff=False)
-        file_menu.add_command(label="Open", accelerator="Ctrl+O", command=self._open_file)
-        file_menu.add_command(label="Save", accelerator="Ctrl+S", command=self._save)
-        file_menu.add_command(label="Save As...", accelerator="Ctrl+Shift+S", command=self._save_as)
+        file_menu.add_command(label=msg("Open"), accelerator="Ctrl+O", command=self._open_file)
+        file_menu.add_command(label=msg("Save"), accelerator="Ctrl+S", command=self._save)
+        file_menu.add_command(
+            label=msg("Save As..."), accelerator="Ctrl+Shift+S", command=self._save_as
+        )
         file_menu.add_separator()
-        file_menu.add_command(label="Repair / Rebuild HDF...", command=self._show_repair)
-        file_menu.add_command(label=".hdf Default Application...", command=self._show_association)
+        file_menu.add_command(label=msg("Repair / Rebuild HDF..."), command=self._show_repair)
+        file_menu.add_command(
+            label=msg(".hdf Default Application..."), command=self._show_association
+        )
         file_menu.add_separator()
-        file_menu.add_command(label="Exit", accelerator="Alt+F4", command=self._on_close)
-        menubar.add_cascade(label="File", menu=file_menu)
+        file_menu.add_command(label=msg("Exit"), accelerator="Alt+F4", command=self._on_close)
+        menubar.add_cascade(label=msg("File"), menu=file_menu)
 
         search_menu = tk.Menu(menubar, tearoff=False)
-        search_menu.add_command(label="Find...", command=self._show_find)
-        menubar.add_cascade(label="Search", menu=search_menu)
+        search_menu.add_command(label=msg("Find..."), command=self._show_find)
+        menubar.add_cascade(label=msg("Search"), menu=search_menu)
 
         self._statistics_menu = tk.Menu(menubar, tearoff=False)
         self._statistics_menu.add_command(
-            label="Current Page", command=lambda: self._start_statistics("Current Page")
+            label=msg("Current Page"), command=lambda: self._start_statistics("Current Page")
         )
         self._current_page_menu_index = self._statistics_menu.index("end")
         self._statistics_menu.add_command(
-            label="Entire Dataset", command=lambda: self._start_statistics("Entire Dataset")
+            label=msg("Entire Dataset"),
+            command=lambda: self._start_statistics("Entire Dataset"),
         )
         self._entire_dataset_menu_index = self._statistics_menu.index("end")
         self._statistics_menu.add_separator()
-        self._statistics_menu.add_command(label="Graph...", command=self._show_graph)
+        self._statistics_menu.add_command(label=msg("Graph..."), command=self._show_graph)
         self._graph_menu_index = self._statistics_menu.index("end")
-        menubar.add_cascade(label="Statistics", menu=self._statistics_menu)
+        menubar.add_cascade(label=msg("Statistics"), menu=self._statistics_menu)
+        language_menu = tk.Menu(menubar, tearoff=False)
+        self._language_var = tk.StringVar(self.root, value=get_language())
+        for label, language in (("简体中文", "zh_CN"), ("English", "en")):
+            language_menu.add_radiobutton(
+                label=label,
+                variable=self._language_var,
+                value=language,
+                command=lambda code=language: self._change_language(code),
+            )
+        menubar.add_cascade(label=msg("Language"), menu=language_menu)
         self.root.config(menu=menubar)
+
+    def _change_language(self, language):
+        try:
+            set_language(language, persist=True)
+        except OSError as exc:
+            set_language(language)
+            messagebox.showerror(
+                msg("Language"),
+                msg(
+                    "Language changed, but the preference could not be saved:\n{0}", error_text(exc)
+                ),
+                parent=self.root,
+            )
+
+    def _language_changed(self):
+        if self.root.winfo_exists():
+            self._language_var.set(get_language())
 
     def _show_association(self):
         try:
             AssociationWindow(self.root)
         except OSError as error:
-            messagebox.showerror(".hdf Default Application", str(error), parent=self.root)
+            messagebox.showerror(
+                msg(".hdf Default Application"), error_text(error), parent=self.root
+            )
 
     def _build_main_area(self):
         main_pw = ttk.PanedWindow(self.root, orient="horizontal")
         main_pw.pack(fill="both", expand=True)
 
         left_frame = ttk.Frame(main_pw, width=300)
-        left_label = ttk.Label(left_frame, text="HDF Structure", anchor="w", padding=(6, 2))
+        left_label = ttk.Label(left_frame, text=msg("HDF Structure"), anchor="w", padding=(6, 2))
         left_label.pack(fill="x")
         self.tree_panel = TreePanel(
             left_frame,
@@ -236,7 +279,7 @@ class App:
                 self._graph_window.window.lift()
                 self._graph_window.refresh()
         except Exception as exc:
-            messagebox.showerror("Graph", str(exc), parent=self.root)
+            messagebox.showerror(msg("Graph"), error_text(exc), parent=self.root)
 
     def _graph_source_changed(self):
         graph = getattr(self, "_graph_window", None)
@@ -245,32 +288,32 @@ class App:
 
     def _graph_snapshot(self):
         if self._has_background_task():
-            raise ValueError("Wait for search or statistics to finish, then refresh.")
+            raise ValueError(msg("Wait for search or statistics to finish, then refresh."))
         info = self.table_panel.current_info
         path = self.table_panel.current_dataset
         if not self.hdf.is_open or not path or not info or info.get("is_null"):
-            raise ValueError("Select a numeric Dataset first.")
+            raise ValueError(msg("Select a numeric Dataset first."))
         return self._graph_snapshot_for(path, self.table_panel.page_indices)
 
     def _graph_page_shape(self, snapshot):
         if not self.hdf.is_open or snapshot[0] != self._file_generation:
-            raise ValueError("The graph's source file is no longer open. Refresh the graph.")
+            raise ValueError(msg("The graph's source file is no longer open. Refresh the graph."))
         info = self.hdf.get_dataset_info(snapshot[1])
         if info.get("is_null"):
-            raise ValueError("This Dataset has no slices.")
+            raise ValueError(msg("This Dataset has no slices."))
         return info["shape"][2:]
 
     def _graph_select_page(self, snapshot, page, follow):
         if self._has_background_task():
-            raise ValueError("Wait for search or statistics to finish, then change slices.")
+            raise ValueError(msg("Wait for search or statistics to finish, then change slices."))
         shape = self._graph_page_shape(snapshot)
         if len(page) != len(shape) or any(
             index < 0 or index >= size for index, size in zip(page, shape)
         ):
-            raise ValueError("Slice index is outside the Dataset.")
+            raise ValueError(msg("Slice index is outside the Dataset."))
         if follow:
             if snapshot[1] != self.table_panel.current_dataset:
-                raise ValueError("The current Dataset changed. Refresh the graph first.")
+                raise ValueError(msg("The current Dataset changed. Refresh the graph first."))
             if not self.table_panel.set_page_indices(page):
                 return None
             return self._graph_snapshot()
@@ -281,7 +324,7 @@ class App:
         from graph_rendering import MAX_GRAPH_CELLS, matrix_data
 
         if prod(info["shape"][:2]) > MAX_GRAPH_CELLS:
-            raise ValueError(f"Graph supports up to {MAX_GRAPH_CELLS:,} cells per page.")
+            raise ValueError(msg("Graph supports up to {0:,} cells per page.", MAX_GRAPH_CELLS))
 
         self.table_panel.sync_to_cache()
         data = self.hdf.extract_2d_slice(path, page)
@@ -300,8 +343,8 @@ class App:
             return
         if filepath is None:
             filepath = filedialog.askopenfilename(
-                title="Open HDF File",
-                filetypes=[("HDF5 files", "*.hdf *.h5 *.hdf5"), ("All files", "*.*")],
+                title=msg("Open HDF File"),
+                filetypes=[(msg("HDF5 files"), "*.hdf *.h5 *.hdf5"), (msg("All files"), "*.*")],
             )
         if not filepath:
             return
@@ -315,13 +358,13 @@ class App:
             self.tree_panel.load_hdf(self.hdf)
             self._update_statistics_menu_state()
             if self._find_window is not None:
-                self._find_window.clear_results("File changed; run a new search.")
+                self._find_window.clear_results(msg("File changed; run a new search."))
             if self._statistics_window is not None:
                 self._statistics_window.show_stale()
             self._update_title()
-            self.status_label.config(text=f"Opened: {filepath}")
+            self.status_label.config(text=msg("Opened: {0}", filepath))
         except Exception as e:
-            messagebox.showerror("Error", f"Failed to open file:\n{e}")
+            messagebox.showerror(msg("Error"), msg("Failed to open file:\n{0}", e))
 
     def _on_dataset_selected(self, ds_path: str):
         previous_dataset = self.table_panel.current_dataset
@@ -333,8 +376,8 @@ class App:
     def _show_repair(self):
         if self._has_background_task():
             messagebox.showinfo(
-                "Repair / Rebuild",
-                "Wait for search or statistics to finish first.",
+                msg("Repair / Rebuild"),
+                msg("Wait for search or statistics to finish first."),
                 parent=self.root,
             )
             return
@@ -350,12 +393,12 @@ class App:
         self._file_generation += 1
         self.tree_panel.load_hdf(self.hdf)
         if self._find_window is not None:
-            self._find_window.clear_results("File closed for repair; run a new search.")
+            self._find_window.clear_results(msg("File closed for repair; run a new search."))
         if self._statistics_window is not None:
             self._statistics_window.show_stale()
         self._update_title()
         self._update_statistics_menu_state()
-        self.status_label.config(text="Choose a file to repair / rebuild.")
+        self.status_label.config(text=msg("Choose a file to repair / rebuild."))
         RepairWindow(self.root, initial_source=source, on_open=self._open_file)
 
     def _on_data_modified(self, ds_path: str):
@@ -366,7 +409,7 @@ class App:
         self.tree_panel.load_hdf(self.hdf)
         self.tree_panel.select_path(ds_path, notify=False)
         if self._find_window is not None:
-            self._find_window.clear_results("Structure changed; run a new search.")
+            self._find_window.clear_results(msg("Structure changed; run a new search."))
         if self._statistics_window is not None:
             self._statistics_window.show_stale()
         self._update_statistics_menu_state()
@@ -376,22 +419,28 @@ class App:
             return
         if self._has_background_task():
             messagebox.showinfo(
-                "Delete",
-                "Wait for search or statistics to finish before deleting.",
+                msg("Delete"),
+                msg("Wait for search or statistics to finish before deleting."),
                 parent=self.root,
             )
             return
         path = path.strip("/")
         if not path or object_type not in ("group", "dataset"):
             return
-        kind = "Group" if object_type == "group" else "Dataset"
+        kind = msg("Group") if object_type == "group" else msg("Dataset")
         contents = (
-            "\nAll Groups and Datasets inside it will also be deleted." if kind == "Group" else ""
+            msg("\nAll Groups and Datasets inside it will also be deleted.")
+            if kind == "Group"
+            else ""
         )
         if not messagebox.askyesno(
-            f"Delete {kind}",
-            f"Delete {kind} '/{path}'?{contents}\n\n"
-            "This change will be written to the file when you Save.",
+            msg("Delete {0}", kind),
+            msg(
+                "Delete {0} '/{1}'?{2}\n\nThis change will be written to the file when you Save.",
+                kind,
+                path,
+                contents,
+            ),
             icon="warning",
             default=messagebox.NO,
             parent=self.root,
@@ -410,14 +459,14 @@ class App:
             if current:
                 self.tree_panel.select_path(current, notify=False)
             if self._find_window is not None:
-                self._find_window.clear_results("Structure changed; run a new search.")
+                self._find_window.clear_results(msg("Structure changed; run a new search."))
             if self._statistics_window is not None:
                 self._statistics_window.show_stale()
             self._update_statistics_menu_state()
             self._update_title()
-            self.status_label.config(text=f"Deleted {kind}: /{path} (unsaved)")
+            self.status_label.config(text=msg("Deleted {0}: /{1} (unsaved)", kind, path))
         except Exception as exc:
-            messagebox.showerror("Delete Error", str(exc), parent=self.root)
+            messagebox.showerror(msg("Delete Error"), error_text(exc), parent=self.root)
 
     def _copy_object(self, path: str, object_type: str):
         if not self.hdf.is_open or object_type not in ("group", "dataset") or not path:
@@ -426,28 +475,30 @@ class App:
             self.table_panel.sync_to_cache()
         except (ValueError, TypeError, OverflowError) as exc:
             messagebox.showerror(
-                "Copy",
-                f"Fix the invalid cell value before copying.\n\n{exc}",
+                msg("Copy"),
+                msg("Fix the invalid cell value before copying.\n\n{0}", exc),
                 parent=self.root,
             )
             return
         try:
             size = self.hdf.estimate_object_size(path)
         except Exception as exc:
-            messagebox.showerror("Copy Error", str(exc), parent=self.root)
+            messagebox.showerror(msg("Copy Error"), error_text(exc), parent=self.root)
             return
         if size >= COPY_CONFIRM_BYTES and not messagebox.askyesno(
-            "Copy",
-            f"/{path} holds about {_format_bytes(size)} of data.\n"
-            "Copying reads it into memory and writes a temporary copy so other "
-            "windows can paste it. Continue?",
+            msg("Copy"),
+            msg(
+                "/{0} holds about {1} of data.\nCopying reads it into memory and writes a temporary copy so other windows can paste it. Continue?",
+                path,
+                _format_bytes(size),
+            ),
             parent=self.root,
         ):
             return
         try:
             item = self.hdf.capture_object(path, dirty_paths=self.state.dirty_datasets)
         except Exception as exc:
-            messagebox.showerror("Copy Error", str(exc), parent=self.root)
+            messagebox.showerror(msg("Copy Error"), error_text(exc), parent=self.root)
             return
 
         previous_spool = clipboard_transport.token_path(self._clipboard_token)
@@ -459,7 +510,7 @@ class App:
             self._clipboard_token = None
             self._local_clipboard_only = True
             self.status_label.config(
-                text=f"Copied /{path} for this window only; sharing failed: {exc}"
+                text=msg("Copied /{0} for this window only; sharing failed: {1}", path, exc)
             )
             return
         if not system_clipboard.set_payload(token, self.root):
@@ -472,7 +523,9 @@ class App:
             self._clipboard_token = None
             self._local_clipboard_only = True
             self.status_label.config(
-                text=f"Copied /{path} for this window only; the system clipboard is unavailable"
+                text=msg(
+                    "Copied /{0} for this window only; the system clipboard is unavailable", path
+                )
             )
             return
         self._clipboard = item
@@ -484,27 +537,29 @@ class App:
             except OSError:
                 pass
         self.status_label.config(
-            text=f"Copied /{path}; paste it into a Group in this or another window"
+            text=msg("Copied /{0}; paste it into a Group in this or another window", path)
         )
 
     def _paste_object(self, path: str, object_type: str):
         if not self.hdf.is_open:
-            messagebox.showinfo("Paste", "Open an HDF file before pasting.", parent=self.root)
+            messagebox.showinfo(
+                msg("Paste"), msg("Open an HDF file before pasting."), parent=self.root
+            )
             return
         if self._has_background_task():
             messagebox.showinfo(
-                "Paste",
-                "Wait for search or statistics to finish before pasting.",
+                msg("Paste"),
+                msg("Wait for search or statistics to finish before pasting."),
                 parent=self.root,
             )
             return
         try:
             item = self._resolve_clipboard()
         except Exception as exc:
-            messagebox.showerror("Paste", str(exc), parent=self.root)
+            messagebox.showerror(msg("Paste"), error_text(exc), parent=self.root)
             return
         if item is None:
-            self.status_label.config(text="Clipboard is empty; copy a Group or Dataset first")
+            self.status_label.config(text=msg("Clipboard is empty; copy a Group or Dataset first"))
             return
         if object_type == "group":
             target = path
@@ -516,15 +571,15 @@ class App:
             self.table_panel.sync_to_cache()
         except (ValueError, TypeError, OverflowError) as exc:
             messagebox.showerror(
-                "Paste",
-                f"Fix the invalid cell value before pasting.\n\n{exc}",
+                msg("Paste"),
+                msg("Fix the invalid cell value before pasting.\n\n{0}", exc),
                 parent=self.root,
             )
             return
         try:
             new_path = self.hdf.paste_object(target, item)
         except Exception as exc:
-            messagebox.showerror("Paste Error", str(exc), parent=self.root)
+            messagebox.showerror(msg("Paste Error"), error_text(exc), parent=self.root)
             return
 
         self.state.mark_dirty(new_path)
@@ -536,10 +591,10 @@ class App:
             self._current_ds_path = self.table_panel.current_dataset
             self._mark_statistics_stale_if_dataset_changed(previous_dataset)
         if self._find_window is not None:
-            self._find_window.clear_results("Structure changed; run a new search.")
+            self._find_window.clear_results(msg("Structure changed; run a new search."))
         self._update_statistics_menu_state()
         self._update_title()
-        self.status_label.config(text=f"Pasted /{new_path} (unsaved)")
+        self.status_label.config(text=msg("Pasted /{0} (unsaved)", new_path))
 
     def _read_clipboard_payload(self) -> str | None:
         try:
@@ -590,8 +645,8 @@ class App:
             return
         if self._has_background_task():
             messagebox.showinfo(
-                "New Group",
-                "Wait for search or statistics to finish before adding a Group.",
+                msg("New Group"),
+                msg("Wait for search or statistics to finish before adding a Group."),
                 parent=self.root,
             )
             return
@@ -601,10 +656,10 @@ class App:
             parent = path.rsplit("/", 1)[0] if "/" in path else ""
         else:
             parent = ""
-        location = f"/{parent}" if parent else "/"
+        location = msg("/{0}", parent) if parent else "/"
         name = simpledialog.askstring(
-            "New Group",
-            f"Name for the new Group under {location}:",
+            msg("New Group"),
+            msg("Name for the new Group under {0}:", location),
             initialvalue="new_group",
             parent=self.root,
         )
@@ -613,30 +668,30 @@ class App:
         try:
             new_path = self.hdf.create_group(parent, name)
         except Exception as exc:
-            messagebox.showerror("New Group Error", str(exc), parent=self.root)
+            messagebox.showerror(msg("New Group Error"), error_text(exc), parent=self.root)
             return
         self.state.mark_dirty(new_path)
         self.tree_panel.load_hdf(self.hdf)
         self.tree_panel.select_path(new_path, notify=False)
         if self._find_window is not None:
-            self._find_window.clear_results("Structure changed; run a new search.")
+            self._find_window.clear_results(msg("Structure changed; run a new search."))
         self._update_statistics_menu_state()
         self._update_title()
-        self.status_label.config(text=f"Created Group /{new_path} (unsaved)")
+        self.status_label.config(text=msg("Created Group /{0} (unsaved)", new_path))
 
     def _rename_object(self, path: str, object_type: str):
         if not self.hdf.is_open or object_type not in ("group", "dataset") or not path:
             return
         if self._has_background_task():
             messagebox.showinfo(
-                "Rename",
-                "Wait for search or statistics to finish before renaming.",
+                msg("Rename"),
+                msg("Wait for search or statistics to finish before renaming."),
                 parent=self.root,
             )
             return
         name = simpledialog.askstring(
-            "Rename",
-            f"New name for /{path}:",
+            msg("Rename"),
+            msg("New name for /{0}:", path),
             initialvalue=path.rsplit("/", 1)[-1],
             parent=self.root,
         )
@@ -646,8 +701,8 @@ class App:
             self.table_panel.sync_to_cache()
         except (ValueError, TypeError, OverflowError) as exc:
             messagebox.showerror(
-                "Rename",
-                f"Fix the invalid cell value before renaming.\n\n{exc}",
+                msg("Rename"),
+                msg("Fix the invalid cell value before renaming.\n\n{0}", exc),
                 parent=self.root,
             )
             return
@@ -655,7 +710,7 @@ class App:
         try:
             new_path = self.hdf.rename_object(path, name)
         except Exception as exc:
-            messagebox.showerror("Rename Error", str(exc), parent=self.root)
+            messagebox.showerror(msg("Rename Error"), error_text(exc), parent=self.root)
             return
         if new_path == path:
             return
@@ -674,10 +729,10 @@ class App:
         if self._statistics_window is not None:
             self._statistics_window.show_stale()
         if self._find_window is not None:
-            self._find_window.clear_results("Structure changed; run a new search.")
+            self._find_window.clear_results(msg("Structure changed; run a new search."))
         self._update_statistics_menu_state()
         self._update_title()
-        self.status_label.config(text=f"Renamed /{path} to /{new_path} (unsaved)")
+        self.status_label.config(text=msg("Renamed /{0} to /{1} (unsaved)", path, new_path))
 
     def _rekey_dirty_state(self, old: str, new: str):
         for dirty in sorted(self.state.dirty_datasets):
@@ -698,7 +753,7 @@ class App:
         if not self.hdf.is_open:
             return
         if not self.tree_panel.select_path(result.object_path, notify=False):
-            self.status_label.config(text=f"Cannot locate: {result.location}")
+            self.status_label.config(text=msg("Cannot locate: {0}", result.location))
             return
         if result.object_type == "Dataset":
             previous_dataset = self.table_panel.current_dataset
@@ -708,13 +763,13 @@ class App:
             if result.index is not None and not self.table_panel.navigate_to_index(
                 result.object_path, result.index
             ):
-                self.status_label.config(text=f"Cannot locate cell: {result.location}")
+                self.status_label.config(text=msg("Cannot locate cell: {0}", result.location))
                 return
             self._current_ds_path = self.table_panel.current_dataset
             self._update_statistics_menu_state()
-            self.status_label.config(text=f"Located: {result.location}")
+            self.status_label.config(text=msg("Located: {0}", result.location))
         else:
-            self.status_label.config(text=f"Located: {result.location}")
+            self.status_label.config(text=msg("Located: {0}", result.location))
 
     def _show_find(self):
         if self._find_window is None or not self._find_window.window.winfo_exists():
@@ -738,10 +793,10 @@ class App:
             return
         self._find_window.begin_search(query, mode)
         if not self.hdf.is_open:
-            self._find_window.show_error("No HDF file is open.")
+            self._find_window.show_error(msg("No HDF file is open."))
             return
         if self._statistics_active is not None:
-            self._find_window.show_error("Statistics is still running; please wait.")
+            self._find_window.show_error(msg("Statistics is still running; please wait."))
             return
 
         try:
@@ -776,14 +831,14 @@ class App:
                 stored_paths = self.hdf.stored_dataset_paths if has_renames else None
             file_path = self.hdf.filepath
             if file_path is None:
-                raise RuntimeError("No HDF file is open")
+                raise RuntimeError(msg("No HDF file is open"))
             dirty_data = {
                 path: cached
                 for path in set(self.state.dirty_datasets) | set(staged_paths)
                 if (cached := self.hdf.get_cached_data(path)) is not None
             }
         except Exception as exc:
-            self._find_window.show_error(f"Failed to prepare search: {exc}")
+            self._find_window.show_error(msg("Failed to prepare search: {0}", exc))
             return
 
         self._search_generation += 1
@@ -804,7 +859,7 @@ class App:
         if self._search_active is not None:
             self._search_active.cancel_event.set()
             self._search_pending = job
-            self._find_window.set_status("Cancelling previous search...")
+            self._find_window.set_status(msg("Cancelling previous search..."))
             self._ensure_background_poll()
             return
         self._begin_search_job(job)
@@ -880,7 +935,7 @@ class App:
                 ),
             )
         except Exception as exc:
-            summary = SearchSummary(0, 0, 0, 0, (f"{job.file_path}: {exc}",), False)
+            summary = SearchSummary(0, 0, 0, 0, (msg("{0}: {1}", job.file_path, exc),), False)
         self._search_queue.put(("complete", job.generation, summary))
 
     def _handle_search_event(self, event):
@@ -905,7 +960,7 @@ class App:
             self._find_window.add_results(event[2])
         elif kind == "error":
             self._find_window.set_status(
-                f"Searching... skipped {event[2] or 'a Dataset'}: {event[3]}"
+                msg("Searching... skipped {0}: {1}", event[2] or msg("a Dataset"), event[3])
             )
 
     def _finish_search_job(self, generation: int, summary: SearchSummary):
@@ -976,22 +1031,22 @@ class App:
     def _start_statistics(self, scope: str):
         window = self._get_statistics_window()
         if not self.hdf.is_open or self.table_panel.current_dataset is None:
-            window.show_error("No Dataset is open.")
+            window.show_error(msg("No Dataset is open."))
             return
         if self._has_background_task():
-            window.show_error("Another search or statistics task is still running.")
+            window.show_error(msg("Another search or statistics task is still running."))
             return
 
         dataset_path = self.table_panel.current_dataset
         info = self.table_panel.current_info
         if info is None:
-            window.show_error("No Dataset is open.")
+            window.show_error(msg("No Dataset is open."))
             return
         if scope == "Current Page" and info["ndim"] < 3:
-            window.show_error("Current Page is only available for ndim >= 3 datasets.")
+            window.show_error(msg("Current Page is only available for ndim >= 3 datasets."))
             return
         if scope == "Current Page" and any(size == 0 for size in info["shape"][2:]):
-            window.show_error("This Dataset has no pages because a page dimension is empty.")
+            window.show_error(msg("This Dataset has no pages because a page dimension is empty."))
             return
 
         try:
@@ -1000,7 +1055,7 @@ class App:
             validate_statistics_dtype(info["dtype_obj"])
             file_generation = self._file_generation
         except Exception as exc:
-            window.show_error(f"Cannot calculate statistics: {exc}")
+            window.show_error(msg("Cannot calculate statistics: {0}", exc))
             return
 
         self._statistics_generation += 1
@@ -1039,7 +1094,7 @@ class App:
         except StatisticsCancelled:
             self._statistics_queue.put(("cancelled", job.generation))
         except Exception as exc:
-            self._statistics_queue.put(("error", job.generation, str(exc)))
+            self._statistics_queue.put(("error", job.generation, error_text(exc)))
         else:
             self._statistics_queue.put(("complete", job.generation, values))
 
@@ -1064,9 +1119,11 @@ class App:
                     event[2],
                 )
             elif kind == "error":
-                self._statistics_window.show_error(f"Cannot calculate statistics: {event[2]}")
+                self._statistics_window.show_error(
+                    msg("Cannot calculate statistics: {0}", event[2])
+                )
             elif kind == "cancelled":
-                self._statistics_window.show_error("Statistics cancelled.")
+                self._statistics_window.show_error(msg("Statistics cancelled."))
         elif self._statistics_window is not None:
             self._statistics_window.show_stale()
         self._release_editing_after_background_task()
@@ -1144,23 +1201,23 @@ class App:
         try:
             self.table_panel.sync_to_cache()
             if not self.state.any_dirty():
-                self.status_label.config(text="Nothing to save")
+                self.status_label.config(text=msg("Nothing to save"))
                 return
             dirty = self.state.dirty_datasets
             self.hdf.save(datasets=dirty)
             self.state.mark_clean()
             self._update_title()
-            self.status_label.config(text="Saved")
+            self.status_label.config(text=msg("Saved"))
         except Exception as e:
-            messagebox.showerror("Save Error", str(e))
+            messagebox.showerror(msg("Save Error"), error_text(e))
 
     def _save_as(self):
         if not self.hdf.is_open:
             return
         filepath = filedialog.asksaveasfilename(
-            title="Save HDF As",
+            title=msg("Save HDF As"),
             defaultextension=".hdf",
-            filetypes=[("HDF5 files", "*.hdf *.h5 *.hdf5"), ("All files", "*.*")],
+            filetypes=[(msg("HDF5 files"), "*.hdf *.h5 *.hdf5"), (msg("All files"), "*.*")],
         )
         if not filepath:
             return
@@ -1171,9 +1228,9 @@ class App:
             self.state.open(self.hdf.filepath)
             self.state.mark_clean()
             self._update_title()
-            self.status_label.config(text=f"Saved as: {filepath}")
+            self.status_label.config(text=msg("Saved as: {0}", filepath))
         except Exception as e:
-            messagebox.showerror("Save Error", str(e))
+            messagebox.showerror(msg("Save Error"), error_text(e))
 
     def _on_close(self):
         if self._check_dirty_before_action() == "cancel":
@@ -1198,9 +1255,11 @@ class App:
         if not self.state.any_dirty():
             return "proceed"
         result = messagebox.askyesnocancel(
-            "Unsaved Changes",
-            f"'{self.state.file_basename}' has unsaved changes.\n"
-            "Do you want to save before closing?",
+            msg("Unsaved Changes"),
+            msg(
+                "'{0}' has unsaved changes.\nDo you want to save before closing?",
+                self.state.file_basename,
+            ),
         )
         if result is None:
             return "cancel"
@@ -1211,16 +1270,16 @@ class App:
                 self.hdf.save(datasets=dirty)
                 self.state.mark_clean()
             except Exception as e:
-                messagebox.showerror("Save Error", str(e))
+                messagebox.showerror(msg("Save Error"), error_text(e))
                 return "cancel"
         return "proceed"
 
     def _update_title(self):
         base = self.state.file_basename
         if self.state.any_dirty():
-            self.root.title(f"HDF Viewer/Editor - {base} *")
+            self.root.title(msg("HDF Viewer/Editor - {0} *", base))
         else:
-            self.root.title(f"HDF Viewer/Editor - {base}")
+            self.root.title(msg("HDF Viewer/Editor - {0}", base))
 
     def run(self):
         self.root.mainloop()

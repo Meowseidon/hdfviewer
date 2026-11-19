@@ -6,6 +6,8 @@ from typing import Any
 
 import numpy as np
 
+from i18n import msg
+
 STATISTICS_BLOCK_ELEMENTS = 65536
 SUPPORTED_STATISTICS_KINDS = {"i", "u", "f", "b"}
 STATISTICS_HIGHLIGHT_KINDS = ("Zero", "Non-zero", "Positive", "Negative")
@@ -27,7 +29,9 @@ def validate_statistics_dtype(dtype: Any) -> np.dtype:
     dtype = np.dtype(dtype)
     if dtype.kind not in SUPPORTED_STATISTICS_KINDS:
         raise TypeError(
-            "Statistics supports signed/unsigned integers, floating-point, and boolean data only"
+            msg(
+                "Statistics supports signed/unsigned integers, floating-point, and boolean data only"
+            )
         )
     return dtype
 
@@ -67,7 +71,7 @@ def statistics_mask(data: np.ndarray, kind: str) -> np.ndarray:
     try:
         comparison = _STATISTICS_COMPARISONS[kind]
     except KeyError as exc:
-        raise ValueError(f"Unknown statistics kind: {kind}") from exc
+        raise ValueError(msg("Unknown statistics kind: {0}", kind)) from exc
 
     array = np.asarray(data)
     validate_statistics_dtype(array.dtype)
@@ -100,10 +104,12 @@ def current_page(data: np.ndarray, page_indices: Sequence[int]) -> np.ndarray:
     array = np.asarray(data)
     if array.ndim <= 2:
         if page_indices:
-            raise ValueError("Datasets with ndim < 3 do not have page indices")
+            raise ValueError(msg("Datasets with ndim < 3 do not have page indices"))
         return array
     if len(page_indices) != array.ndim - 2:
-        raise ValueError(f"Expected {array.ndim - 2} page indices, got {len(page_indices)}")
+        raise ValueError(
+            msg("Expected {0} page indices, got {1}", array.ndim - 2, len(page_indices))
+        )
     if any(size == 0 for size in array.shape[2:]):
         return np.empty((0, 0), dtype=array.dtype)
     index = (slice(None), slice(None), *tuple(page_indices))

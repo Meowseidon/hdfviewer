@@ -19,6 +19,8 @@ from typing import Any
 import h5py
 import numpy as np
 
+from i18n import msg
+
 
 class ClipboardError(ValueError):
     """An object cannot be represented outside its source file."""
@@ -74,7 +76,10 @@ def has_reference_dtype(dtype: Any) -> bool:
 def _reference_free(dtype: Any, where: str) -> None:
     if has_reference_dtype(dtype):
         raise ClipboardError(
-            f"{where} contains object or region references, which cannot be copied between files"
+            msg(
+                "{0} contains object or region references, which cannot be copied between files",
+                where,
+            )
         )
 
 
@@ -84,7 +89,7 @@ def _capture_attributes(
     attributes = []
     for name in obj.attrs:
         identifier = obj.attrs.get_id(name)
-        _reference_free(identifier.dtype, f"/{path} attribute '{name}'")
+        _reference_free(identifier.dtype, msg("/{0} attribute '{1}'", path, name))
         attributes.append(ClipboardAttribute(name, obj.attrs[name], identifier.dtype))
     return tuple(attributes)
 
@@ -151,10 +156,12 @@ def capture_object(
         if isinstance(obj, h5py.Dataset):
             if obj.is_virtual or obj.external:
                 raise ClipboardError(
-                    f"/{display} is a virtual or external-storage Dataset "
-                    "and cannot be copied between files"
+                    msg(
+                        "/{0} is a virtual or external-storage Dataset and cannot be copied between files",
+                        display,
+                    )
                 )
-            _reference_free(obj.dtype, f"/{display}")
+            _reference_free(obj.dtype, msg("/{0}", display))
             address = h5py.h5o.get_info(obj.id).addr
             if address in seen:
                 return ClipboardLink(node_name, seen[address])
@@ -174,7 +181,7 @@ def capture_object(
 
         if not isinstance(obj, h5py.Group):
             raise ClipboardError(
-                f"/{display} is a named datatype; only Groups and Datasets can be copied"
+                msg("/{0} is a named datatype; only Groups and Datasets can be copied", display)
             )
         if validate_group is not None:
             validate_group(obj)
@@ -200,12 +207,12 @@ def capture_object(
                     else "unsupported"
                 )
                 raise ClipboardError(
-                    f"/{child_display} is a {kind} link; only hard links can be copied"
+                    msg("/{0} is a {1} link; only hard links can be copied", child_display, kind)
                 )
             try:
                 child = obj[child_name]
             except Exception as exc:
-                raise ClipboardError(f"/{child_display} cannot be read: {exc}") from exc
+                raise ClipboardError(msg("/{0} cannot be read: {1}", child_display, exc)) from exc
             child_relative = f"{relative}/{display_name}" if relative else display_name
             children.append(walk(child, display_name, child_actual, child_display, child_relative))
         return ClipboardGroup(

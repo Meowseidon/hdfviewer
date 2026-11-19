@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import tkinter as tk
 from collections.abc import Callable, Iterable
-from tkinter import ttk
 
+from i18n import join_text, msg, render, subscribe
+from localized_ui import tk, ttk
 from search import SearchResult, SearchSummary
 
 
@@ -19,9 +19,10 @@ class FindWindow:
         self._on_result = on_result
         self._on_close = on_close
         self._results: dict[str, SearchResult] = {}
+        subscribe(self._language_changed)
 
         self.window = tk.Toplevel(parent)
-        self.window.title("Find")
+        self.window.title(msg("Find"))
         self.window.geometry("760x500")
         self.window.minsize(560, 320)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
@@ -32,20 +33,20 @@ class FindWindow:
         self.query_entry = ttk.Entry(top, textvariable=self.query_var)
         self.query_entry.pack(side="left", fill="x", expand=True)
         self.query_entry.bind("<Return>", self._submit)
-        ttk.Button(top, text="Search", command=self._submit).pack(side="left", padx=(6, 0))
+        ttk.Button(top, text=msg("Search"), command=self._submit).pack(side="left", padx=(6, 0))
 
         modes = ttk.Frame(self.window, padding=(8, 0, 8, 6))
         modes.pack(fill="x")
         self.mode_var = tk.StringVar(value="name")
-        ttk.Radiobutton(modes, text="名称搜索", variable=self.mode_var, value="name").pack(
+        ttk.Radiobutton(modes, text=msg("Name search"), variable=self.mode_var, value="name").pack(
             side="left", padx=(0, 12)
         )
-        ttk.Radiobutton(modes, text="字符串搜索", variable=self.mode_var, value="string").pack(
-            side="left", padx=(0, 12)
-        )
-        ttk.Radiobutton(modes, text="全量数据搜索", variable=self.mode_var, value="data").pack(
-            side="left"
-        )
+        ttk.Radiobutton(
+            modes, text=msg("String search"), variable=self.mode_var, value="string"
+        ).pack(side="left", padx=(0, 12))
+        ttk.Radiobutton(
+            modes, text=msg("Full data search"), variable=self.mode_var, value="data"
+        ).pack(side="left")
 
         status_frame = ttk.Frame(self.window, padding=(8, 0, 8, 6))
         status_frame.pack(fill="x")
@@ -62,8 +63,8 @@ class FindWindow:
             show="headings",
             selectmode="browse",
         )
-        self.results.heading("location", text="Location")
-        self.results.heading("context", text="Context")
+        self.results.heading("location", text=msg("Location"))
+        self.results.heading("context", text=msg("Context"))
         self.results.column("location", width=260, anchor="w")
         self.results.column("context", width=420, anchor="w")
         scrollbar = ttk.Scrollbar(result_frame, orient="vertical", command=self.results.yview)
@@ -79,7 +80,7 @@ class FindWindow:
     def _submit(self, event=None):
         query = self.query_var.get()
         if not query.strip():
-            self.set_status("请输入搜索内容。")
+            self.set_status(msg("Enter a search query."))
             return "break" if event is not None else None
         self._on_search(query, self.mode_var.get())
         return "break" if event is not None else None
@@ -93,36 +94,49 @@ class FindWindow:
         self.query_var.set(query)
         self.clear_results()
         self.progress.configure(value=0, maximum=1)
-        self.set_status(f"Searching ({self._mode_label(mode)})...")
+        self.set_status(msg("Searching ({0})...", self._mode_label(mode)))
 
     def add_results(self, results: Iterable[SearchResult]):
         for result in results:
-            iid = self.results.insert("", "end", values=(result.location, result.context))
+            iid = self.results.insert(
+                "", "end", values=(render(result.location), render(result.context))
+            )
             self._results[iid] = result
 
     def update_progress(self, path: str, processed: int, total: int):
         self.progress.configure(maximum=max(1, total), value=processed)
         percent = 100 if total == 0 else int(processed * 100 / total)
-        location = f" {path}" if path else ""
-        self.set_status(f"Searching{location}\n{percent}%   {processed:,} / {total:,} values")
+        location = msg(" {0}", path) if path else ""
+        self.set_status(
+            msg("Searching{0}\n{1}%   {2:,} / {3:,} values", location, percent, processed, total)
+        )
 
     def finish(self, summary: SearchSummary):
         if summary.cancelled:
-            self.set_status("搜索已取消。")
+            self.set_status(msg("Search cancelled."))
             return
-        lines = [f"Found {summary.total_matches:,} matches"]
+        lines = [msg("Found {0:,} matches", summary.total_matches)]
         if summary.shown_matches < summary.total_matches:
-            lines.append(f"Showing first {summary.shown_matches:,} results")
+            lines.append(msg("Showing first {0:,} results", summary.shown_matches))
         else:
-            lines.append(f"Showing {summary.shown_matches:,} results")
+            lines.append(msg("Showing {0:,} results", summary.shown_matches))
         if summary.errors:
             lines.append(
-                f"Skipped {len(summary.errors):,} Dataset(s). First error: {summary.errors[0]}"
+                msg(
+                    "Skipped {0:,} Dataset(s). First error: {1}",
+                    len(summary.errors),
+                    summary.errors[0],
+                )
             )
         self.progress.configure(
             maximum=max(1, summary.total_elements), value=summary.processed_elements
         )
-        self.set_status("\n".join(lines))
+        self.set_status(join_text("\n", lines))
+
+    def _language_changed(self):
+        if self.window.winfo_exists():
+            for iid, result in self._results.items():
+                self.results.item(iid, values=(render(result.location), render(result.context)))
 
     def clear_results(self, status: str | None = None):
         self.results.delete(*self.results.get_children())
@@ -140,7 +154,11 @@ class FindWindow:
 
     @staticmethod
     def _mode_label(mode: str) -> str:
-        return {"name": "名称搜索", "string": "字符串搜索", "data": "全量数据搜索"}.get(mode, mode)
+        return {
+            "name": msg("Name search"),
+            "string": msg("String search"),
+            "data": msg("Full data search"),
+        }.get(mode, mode)
 
     def close(self):
         self._on_close()

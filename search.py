@@ -12,6 +12,7 @@ import h5py
 import numpy as np
 
 from hdf_io import HDF_IO_LOCK
+from i18n import error_text, msg
 
 NAME_SEARCH = "name"
 STRING_SEARCH = "string"
@@ -76,20 +77,20 @@ ErrorCallback = Callable[[str, str], None]
 
 def display_path(path: str) -> str:
     normalized = path.strip("/")
-    return f"/{normalized}" if normalized else "/"
+    return msg("/{0}", normalized) if normalized else "/"
 
 
 def format_index(path: str, index: tuple[int, ...]) -> str:
     if not index:
         return display_path(path)
-    return f"{display_path(path)} [{', '.join(str(value) for value in index)}]"
+    return msg("{0} [{1}]", display_path(path), ", ".join(str(value) for value in index))
 
 
 def truncate_text(value: str, limit: int = 120) -> str:
     value = value.replace("\r", " ").replace("\n", " ")
     if len(value) <= limit:
         return value
-    return f"{value[: max(0, limit - 1)]}…"
+    return msg("{0}…", value[: max(0, limit - 1)])
 
 
 def scalar_to_text(value: Any) -> str:
@@ -165,9 +166,9 @@ def iter_name_matches(objects: Iterable[Mapping[str, Any]], query: str) -> Itera
         if lowered_query not in name.casefold():
             continue
         path = str(item["path"]).strip("/")
-        object_type = "Group" if item["type"] == "group" else "Dataset"
+        object_type = msg("Group") if item["type"] == "group" else msg("Dataset")
         parent = path.rsplit("/", 1)[0] if "/" in path else ""
-        context = f"{object_type}; parent: {display_path(parent)}"
+        context = msg("{0}; parent: {1}", object_type, display_path(parent))
         yield SearchResult(
             object_path=path,
             object_type=object_type,
@@ -237,7 +238,7 @@ def _context_from_values(values: np.ndarray, position: int) -> str:
             rendered.append(truncate_text(scalar_to_text(value), 48))
         except Exception:
             rendered.append("<unprintable>")
-    return f"nearby: [{', '.join(rendered)}]"
+    return msg("nearby: [{0}]", ", ".join(rendered))
 
 
 class _ProgressReporter:
@@ -329,14 +330,15 @@ def _scan_full_dataset(
             full_index = tuple(
                 (item.start or 0) + offset for item, offset in zip(selector, local_index)
             )
-            context = (
-                f"value: {truncate_text(value_text)}; "
-                f"{_context_from_values(flat_values, flat_position)}"
+            context = msg(
+                "value: {0}; {1}",
+                truncate_text(value_text),
+                _context_from_values(flat_values, flat_position),
             )
             collector.add(
                 SearchResult(
                     object_path=metadata.path,
-                    object_type="Dataset",
+                    object_type=msg("Dataset"),
                     location=format_index(metadata.path, full_index),
                     context=context,
                     index=full_index,
@@ -432,12 +434,16 @@ def _scan_string_dataset(
                     collector.add(
                         SearchResult(
                             object_path=metadata.path,
-                            object_type="Dataset",
+                            object_type=msg("Dataset"),
                             location=(
-                                f"{display_path(metadata.path)} "
-                                f"[char {global_position}, cell {cell}]"
+                                msg(
+                                    "{0} [char {1}, cell {2}]",
+                                    display_path(metadata.path),
+                                    global_position,
+                                    cell,
+                                )
                             ),
-                            context=f"text: {context}",
+                            context=msg("text: {0}", context),
                             index=(0, cell),
                             value=truncate_text(match_text),
                         )
@@ -472,7 +478,7 @@ def _context_window(text: str, position: int, length: int, radius: int = 32) -> 
     upper = min(len(text), position + length + radius)
     prefix = "…" if lower else ""
     suffix = "…" if upper < len(text) else ""
-    return f"{prefix}{text[lower:upper]}{suffix}"
+    return msg("{0}{1}{2}", prefix, text[lower:upper], suffix)
 
 
 def scan_datasets(
@@ -493,7 +499,7 @@ def scan_datasets(
     if not query:
         return SearchSummary(0, 0, 0, 0)
     if mode not in {STRING_SEARCH, DATA_SEARCH}:
-        raise ValueError(f"Unsupported scan mode: {mode}")
+        raise ValueError(msg("Unsupported scan mode: {0}", mode))
 
     normalized = [
         item if isinstance(item, DatasetMeta) else DatasetMeta.from_mapping(item)
@@ -527,10 +533,10 @@ def scan_datasets(
         if key in reported_errors:
             return
         reported_errors.add(key)
-        message = f"{display_path(path) if path else file_path}: {error}"
+        message = msg("{0}: {1}", display_path(path) if path else file_path, error)
         errors.append(message)
         if on_error is not None:
-            on_error(path, str(error))
+            on_error(path, error_text(error))
 
     reporter.update("", 0, total, force=True)
     hdf_file = None

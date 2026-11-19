@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import io
 import threading
-import tkinter as tk
 from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
-from tkinter import colorchooser, filedialog, messagebox, ttk
 
 import numpy as np
+from matplotlib import font_manager
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.cm import ScalarMappable
 from matplotlib.figure import Figure
@@ -23,12 +22,97 @@ from graph_rendering import (
     preset_rules,
     render_matrix,
 )
+from i18n import error_text, join_text, msg, render, subscribe
 from image_clipboard import copy_png
+from localized_ui import colorchooser, filedialog, messagebox, tk, ttk
 from page_controls import PageControls
 
 
 class GraphToolbar(NavigationToolbar2Tk):
     toolitems = tuple(item for item in NavigationToolbar2Tk.toolitems if item[0] != "Save")
+
+    def __init__(self, *args, **kwargs):
+        self._tip_window = None
+        self._tip_id = None
+        self._message_source = ""
+        super().__init__(*args, **kwargs)
+        for name, tooltip, _, _ in self.toolitems:
+            if name is not None:
+                button = self._buttons[name]
+                button.bind("<Enter>", lambda _, b=button, t=tooltip: self._schedule_tip(b, t))
+                button.bind("<Leave>", lambda _: self._hide_tip())
+                button.bind("<ButtonPress>", lambda _: self._hide_tip(), add="+")
+        self._language_changed()
+        subscribe(self._language_changed)
+
+    def _schedule_tip(self, button, text):
+        self._hide_tip()
+        self._tip_id = self.after(450, lambda: self._show_tip(button, text))
+
+    def _show_tip(self, button, text):
+        self._tip_id = None
+        self._tip_window = tk.Toplevel(self)
+        self._tip_window.overrideredirect(True)
+        self._tip_window.geometry(
+            f"+{button.winfo_rootx()}+{button.winfo_rooty() + button.winfo_height()}"
+        )
+        ttk.Label(self._tip_window, text=msg(text), padding=5, relief="solid").pack()
+
+    def _hide_tip(self):
+        if self._tip_id:
+            self.after_cancel(self._tip_id)
+            self._tip_id = None
+        if self._tip_window:
+            self._tip_window.destroy()
+            self._tip_window = None
+
+    def set_message(self, text):
+        self._message_source = text
+        super().set_message(render(text))
+
+    def _language_changed(self):
+        if self.winfo_exists():
+            for name, button in self._buttons.items():
+                button.configure(text=render(name))
+            super().set_message(render(self._message_source))
+
+    def configure_subplots(self):
+        dialog = tk.Toplevel(self)
+        dialog.title(msg("Configure subplots"))
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill="both", expand=True)
+        names = ("left", "bottom", "right", "top", "wspace", "hspace")
+        labels = ("Left", "Bottom", "Right", "Top", "Horizontal spacing", "Vertical spacing")
+        variables = []
+        for row, (name, label) in enumerate(zip(names, labels)):
+            ttk.Label(frame, text=msg(label)).grid(row=row, column=0, sticky="w", pady=3)
+            variable = tk.StringVar(
+                dialog, value=str(getattr(self.canvas.figure.subplotpars, name))
+            )
+            ttk.Entry(frame, textvariable=variable, width=16).grid(row=row, column=1, padx=8)
+            variables.append(variable)
+
+        def apply():
+            try:
+                values = [float(variable.get()) for variable in variables]
+                if (
+                    not all(np.isfinite(values))
+                    or not (0 <= values[0] < values[2] <= 1 and 0 <= values[1] < values[3] <= 1)
+                    or min(values[4:]) < 0
+                ):
+                    raise ValueError(msg("Invalid subplot margins or spacing."))
+                self.canvas.figure.set_layout_engine(None)
+                self.canvas.figure.subplots_adjust(**dict(zip(names, values)))
+                self.canvas.draw_idle()
+            except ValueError as exc:
+                messagebox.showerror(msg("Configure subplots"), error_text(exc), parent=dialog)
+
+        ttk.Button(frame, text=msg("Apply"), command=apply).grid(row=6, column=1, pady=8)
+        ttk.Button(frame, text=msg("Close"), command=dialog.destroy).grid(row=6, column=0)
+
+    def destroy(self):
+        self._hide_tip()
+        super().destroy()
 
 
 class GraphWindow:
@@ -39,7 +123,7 @@ class GraphWindow:
         self.get_page_shape = get_page_shape
         self.select_page = select_page
         self.window = tk.Toplevel(parent)
-        self.window.title("Dataset Graph")
+        self.window.title(msg("Dataset Graph"))
         self.window.geometry("1250x830")
         self.window.minsize(1000, 650)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
@@ -55,12 +139,19 @@ class GraphWindow:
         self._pending = None
         self._closed = False
         self._ready = False
+        self._plot_texts = []
+        installed_fonts = set(font_manager.fontManager.get_font_names())
+        self._plot_fonts = [
+            name
+            for name in ("Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "DejaVu Sans")
+            if name in installed_fonts
+        ]
         self.preset = tk.StringVar(value=PRESETS[1])
-        self.scale = tk.StringVar(value="Log10")
+        self.scale = tk.StringVar(value=msg("Log10"))
         self.transpose = tk.BooleanVar(value=False)
         self.follow = tk.BooleanVar(value=True)
         self.shared = tk.BooleanVar(value=True)
-        self.range_mode = tk.StringVar(value="Auto")
+        self.range_mode = tk.StringVar(value=msg("Auto"))
         self.minimum = tk.StringVar()
         self.maximum = tk.StringVar()
         self.reference_x = tk.StringVar()
@@ -78,55 +169,68 @@ class GraphWindow:
         panes.add(controls, weight=0)
         plot = ttk.Frame(panes)
         panes.add(plot, weight=1)
-        ttk.Label(controls, text="Preset").pack(anchor="w")
+        ttk.Label(controls, text=msg("Preset")).pack(anchor="w")
         combo = ttk.Combobox(controls, textvariable=self.preset, values=PRESETS, state="readonly")
         combo.pack(fill="x")
         combo.bind("<<ComboboxSelected>>", lambda _: self.load_preset())
         ttk.Checkbutton(
-            controls, text="Transpose", variable=self.transpose, command=self.apply
+            controls, text=msg("Transpose"), variable=self.transpose, command=self.apply
         ).pack(anchor="w", pady=(8, 0))
         ttk.Checkbutton(
-            controls, text="Follow current view", variable=self.follow, command=self._follow_changed
+            controls,
+            text=msg("Follow current view"),
+            variable=self.follow,
+            command=self._follow_changed,
         ).pack(anchor="w")
-        ttk.Label(controls, text="Rules · first match wins").pack(anchor="w", pady=(10, 4))
+        ttk.Label(controls, text=msg("Rules · first match wins")).pack(anchor="w", pady=(10, 4))
         self.rule_list = tk.Listbox(controls, height=6, width=34, exportselection=False)
         self.rule_list.pack(fill="x")
         row = ttk.Frame(controls)
         row.pack(fill="x", pady=4)
         for text, command in (
-            ("Add", self.add_rule),
-            ("Edit", self.edit_rule),
-            ("Delete", self.delete_rule),
+            (msg("Add"), self.add_rule),
+            (msg("Edit"), self.edit_rule),
+            (msg("Delete"), self.delete_rule),
             ("↑", lambda: self.move_rule(-1)),
             ("↓", lambda: self.move_rule(1)),
         ):
             ttk.Button(row, text=text, width=5, command=command).pack(side="left", padx=1)
         self.rule_list.bind("<Double-Button-1>", lambda _: self.edit_rule())
-        ttk.Label(controls, text="Colour scale").pack(anchor="w", pady=(8, 0))
+        ttk.Label(controls, text=msg("Colour scale")).pack(anchor="w", pady=(8, 0))
         ttk.Combobox(
-            controls, textvariable=self.scale, values=("Linear", "Log10"), state="readonly"
+            controls,
+            textvariable=self.scale,
+            values=(msg("Linear"), msg("Log10")),
+            state="readonly",
         ).pack(fill="x")
-        ttk.Checkbutton(controls, text="Share |data| range", variable=self.shared).pack(anchor="w")
-        ttk.Label(controls, text="Colour range").pack(anchor="w", pady=(8, 0))
+        ttk.Checkbutton(controls, text=msg("Share |data| range"), variable=self.shared).pack(
+            anchor="w"
+        )
+        ttk.Label(controls, text=msg("Colour range")).pack(anchor="w", pady=(8, 0))
         ttk.Combobox(
-            controls, textvariable=self.range_mode, values=("Auto", "Manual"), state="readonly"
+            controls,
+            textvariable=self.range_mode,
+            values=(msg("Auto"), msg("Manual")),
+            state="readonly",
         ).pack(fill="x")
         row = ttk.Frame(controls)
         row.pack(fill="x", pady=4)
-        for label, var in (("Min", self.minimum), ("Max", self.maximum)):
+        for label, var in ((msg("Min"), self.minimum), (msg("Max"), self.maximum)):
             ttk.Label(row, text=label).pack(side="left")
             ttk.Entry(row, textvariable=var, width=12).pack(side="left", padx=3)
         ttk.Label(
             controls,
-            text="Manual limits persist across pages.\nLog10 requires positive mapped values.\nPurple = outside Log10 domain.\nGrey = NaN / Inf; light grey = unmatched.",
+            text=msg(
+                "Manual limits persist across pages.\nLog10 requires positive mapped values.\nPurple = outside Log10 domain.\nGrey = NaN / Inf; light grey = unmatched."
+            ),
             justify="left",
         ).pack(anchor="w", pady=6)
         for text, command in (
-            ("Reference lines...", self.edit_reference_lines),
-            ("Apply settings", self.apply),
-            ("Refresh data", self.refresh),
-            ("Copy image", self.copy_image),
-            ("Export image...", self.export),
+            (msg("Reference lines..."), self.edit_reference_lines),
+            (msg("Apply settings"), self.apply),
+            (msg("Refresh data"), self.refresh),
+            (msg("Copy image"), self.copy_image),
+            (msg("Export image..."), self.export),
         ):
             button = ttk.Button(controls, text=text, command=command)
             button.pack(fill="x", pady=3)
@@ -148,6 +252,18 @@ class GraphWindow:
         self.load_preset(render=False)
         self._set_ready(False)
         self.refresh()
+        subscribe(self._language_changed)
+
+    def _plot_text(self, artist, source):
+        self._plot_texts.append((artist, source))
+        artist.set_text(render(source))
+        artist.set_fontfamily(self._plot_fonts)
+
+    def _language_changed(self):
+        if not self._closed and self.window.winfo_exists():
+            for artist, source in self._plot_texts:
+                artist.set_text(render(source))
+            self.canvas.draw_idle()
 
     def _set_ready(self, ready):
         self._ready = ready
@@ -159,7 +275,7 @@ class GraphWindow:
     def load_preset(self, render=True):
         self.rules, scale = preset_rules(self.preset.get())
         self.scale.set(scale)
-        self.range_mode.set("Auto")
+        self.range_mode.set(msg("Auto"))
         self._update_rules()
         if render:
             self.apply()
@@ -169,22 +285,28 @@ class GraphWindow:
         for rule in self.rules:
             self.rule_list.insert(
                 "end",
-                f"{'✓' if rule.enabled else '–'} {rule.label} → {rule.color}{' |data|' if rule.absolute and rule.mode == 'Colormap' else ''}",
+                msg(
+                    "{0} {1} → {2}{3}",
+                    "✓" if rule.enabled else "–",
+                    rule.label,
+                    rule.color,
+                    " |data|" if rule.absolute and rule.mode == "Colormap" else "",
+                ),
             )
         if self.rules:
             self.rule_list.selection_set(max(0, min(select, len(self.rules) - 1)))
 
     def edit_reference_lines(self):
         dialog = tk.Toplevel(self.window)
-        dialog.title("Reference lines")
+        dialog.title(msg("Reference lines"))
         dialog.transient(self.window)
         frame = ttk.Frame(dialog, padding=12)
         frame.pack(fill="both", expand=True)
         ttk.Label(
             frame,
-            text="Enter coordinates separated by commas; leave blank to clear.\n"
-            "x draws vertical lines; y draws horizontal lines.\n"
-            "Coordinates follow the displayed axes, including after transpose.",
+            text=msg(
+                "Enter coordinates separated by commas; leave blank to clear.\nx draws vertical lines; y draws horizontal lines.\nCoordinates follow the displayed axes, including after transpose."
+            ),
             justify="left",
         ).grid(row=0, columnspan=2, sticky="w", pady=(0, 8))
         x = tk.StringVar(value=self.reference_x.get())
@@ -198,15 +320,15 @@ class GraphWindow:
                 parse_reference_lines(x.get(), "x")
                 parse_reference_lines(y.get(), "y")
             except ValueError as exc:
-                messagebox.showerror("Reference lines", str(exc), parent=dialog)
+                messagebox.showerror(msg("Reference lines"), error_text(exc), parent=dialog)
                 return
             self.reference_x.set(x.get())
             self.reference_y.set(y.get())
             self.apply()
             dialog.destroy()
 
-        ttk.Button(frame, text="Apply", command=save).grid(row=3, column=1, sticky="e", pady=8)
-        ttk.Button(frame, text="Cancel", command=dialog.destroy).grid(row=3, column=0)
+        ttk.Button(frame, text=msg("Apply"), command=save).grid(row=3, column=1, sticky="e", pady=8)
+        ttk.Button(frame, text=msg("Cancel"), command=dialog.destroy).grid(row=3, column=0)
         dialog.grab_set()
 
     def add_rule(self):
@@ -219,18 +341,23 @@ class GraphWindow:
         index = len(self.rules) if new else selected[0]
         rule = Rule() if new else self.rules[index]
         dialog = tk.Toplevel(self.window)
-        dialog.title("Graph rule")
+        dialog.title(msg("Graph rule"))
         dialog.transient(self.window)
         frame = ttk.Frame(dialog, padding=12)
         frame.pack(fill="both", expand=True)
         variables = {}
         fields = (
-            ("operator", "Comparison", rule.operator, (">", ">=", "=", "!=", "<=", "<", "All")),
-            ("threshold", "Threshold", str(rule.threshold), None),
-            ("mode", "Colour mode", rule.mode, ("Solid", "Colormap")),
+            (
+                "operator",
+                msg("Comparison"),
+                rule.operator,
+                (">", ">=", "=", "!=", "<=", "<", msg("All")),
+            ),
+            ("threshold", msg("Threshold"), str(rule.threshold), None),
+            ("mode", msg("Colour mode"), rule.mode, (msg("Solid"), msg("Colormap"))),
             (
                 "color",
-                "Colour / colormap",
+                msg("Colour / colormap"),
                 rule.color,
                 ("Blues", "Reds", "viridis", "plasma", "coolwarm", "RdBu", "Greys", "#FFF0A6"),
             ),
@@ -249,16 +376,18 @@ class GraphWindow:
         def choose_color():
             color = colorchooser.askcolor(parent=dialog)[1]
             if color:
-                variables["mode"].set("Solid")
+                variables["mode"].set(msg("Solid"))
                 variables["color"].set(color)
 
-        ttk.Button(frame, text="Choose solid colour...", command=choose_color).grid(row=4, column=1)
+        ttk.Button(frame, text=msg("Choose solid colour..."), command=choose_color).grid(
+            row=4, column=1
+        )
         absolute = tk.BooleanVar(value=rule.absolute)
         enabled = tk.BooleanVar(value=rule.enabled)
-        ttk.Checkbutton(frame, text="Map abs(data) (colormap only)", variable=absolute).grid(
+        ttk.Checkbutton(frame, text=msg("Map abs(data) (colormap only)"), variable=absolute).grid(
             row=5, columnspan=2, sticky="w", pady=5
         )
-        ttk.Checkbutton(frame, text="Enabled", variable=enabled).grid(
+        ttk.Checkbutton(frame, text=msg("Enabled"), variable=enabled).grid(
             row=6, columnspan=2, sticky="w"
         )
 
@@ -273,7 +402,7 @@ class GraphWindow:
                 render_matrix(np.array([[0.0]]), [updated])
                 updated = replace(updated, enabled=enabled.get())
             except Exception as exc:
-                messagebox.showerror("Invalid rule", str(exc), parent=dialog)
+                messagebox.showerror(msg("Invalid rule"), error_text(exc), parent=dialog)
                 return
             if new:
                 self.rules.append(updated)
@@ -282,8 +411,8 @@ class GraphWindow:
             self._update_rules(index)
             dialog.destroy()
 
-        ttk.Button(frame, text="Save rule", command=save).grid(row=7, column=1, pady=8)
-        ttk.Button(frame, text="Cancel", command=dialog.destroy).grid(row=7, column=0)
+        ttk.Button(frame, text=msg("Save rule"), command=save).grid(row=7, column=1, pady=8)
+        ttk.Button(frame, text=msg("Cancel"), command=dialog.destroy).grid(row=7, column=0)
         dialog.grab_set()
 
     def delete_rule(self):
@@ -320,7 +449,7 @@ class GraphWindow:
         self._generation += 1
         self._pending = None
         self._set_ready(False)
-        self.status.configure(text="Current view changed; refreshing...")
+        self.status.configure(text=msg("Current view changed; refreshing..."))
         if self._refresh_id:
             self.window.after_cancel(self._refresh_id)
         self._refresh_id = self.window.after(180, self.refresh)
@@ -329,7 +458,14 @@ class GraphWindow:
         if self.snapshot is not None:
             _, path, page, data, filename = self.snapshot
             self.header.configure(
-                text=f"{filename}   /{path.strip('/')}\nSlice indices (zero-based): {page}    Shape: {data.shape or 'scalar'}    {'Live' if self.follow.get() else 'Frozen snapshot'}"
+                text=msg(
+                    "{0}   /{1}\nSlice indices (zero-based): {2}    Shape: {3}    {4}",
+                    filename,
+                    path.strip("/"),
+                    page,
+                    data.shape or msg("scalar"),
+                    msg("Live") if self.follow.get() else msg("Frozen snapshot"),
+                )
             )
         self._update_page_controls()
 
@@ -355,7 +491,7 @@ class GraphWindow:
                 return False
             matrix_data(snapshot[3])
         except Exception as exc:
-            self.status.configure(text=f"Cannot change slice: {exc}")
+            self.status.configure(text=msg("Cannot change slice: {0}", exc))
             return False
         if self._refresh_id:
             self.window.after_cancel(self._refresh_id)
@@ -377,9 +513,9 @@ class GraphWindow:
             self._set_ready(False)
             self.figure.clear()
             self.canvas.draw_idle()
-            self.header.configure(text="No plottable current view")
+            self.header.configure(text=msg("No plottable current view"))
             self._update_page_controls()
-            self.status.configure(text=str(exc))
+            self.status.configure(text=error_text(exc))
             return
         self._update_header()
         self.apply()
@@ -407,10 +543,10 @@ class GraphWindow:
                 parse_reference_lines(self.reference_y.get(), "y"),
             )
         except ValueError as exc:
-            self.status.configure(text=f"Invalid graph settings: {exc}")
+            self.status.configure(text=msg("Invalid graph settings: {0}", exc))
             return
         self._pending = job  # Coalesce requests; only one worker can run at a time.
-        self.status.configure(text="Rendering...")
+        self.status.configure(text=msg("Rendering..."))
         self._start_pending()
 
     def _start_pending(self):
@@ -424,7 +560,7 @@ class GraphWindow:
                 result = render_matrix(job[1][3], job[2], job[3], job[4], job[5])
                 self._results.put((job, result, None))
             except Exception as exc:
-                self._results.put((job, None, str(exc)))
+                self._results.put((job, None, error_text(exc)))
 
         threading.Thread(target=worker, name="hdfviewer-graph", daemon=True).start()
         self._poll_id = self.window.after(40, self._poll)
@@ -439,17 +575,18 @@ class GraphWindow:
         self._worker_running = False
         if job[0] == self._generation:
             if error:
-                self.status.configure(text=f"Cannot draw graph: {error}")
+                self.status.configure(text=msg("Cannot draw graph: {0}", error))
             else:
                 try:
                     self._draw(job, result)
                 except Exception as exc:
-                    self.status.configure(text=f"Cannot draw graph: {exc}")
+                    self.status.configure(text=msg("Cannot draw graph: {0}", exc))
         self._start_pending()
 
     def _draw(self, job, result):
         snapshot, transpose = job[1], job[6]
         self.figure.clear()
+        self._plot_texts = []
         self.axes = self.figure.add_subplot()
         rgba = result.rgba.transpose(1, 0, 2) if transpose else result.rgba
         self.axes.imshow(rgba, origin="upper", interpolation="nearest", aspect="equal")
@@ -459,29 +596,50 @@ class GraphWindow:
             self.axes.axvline(x, color="#374151", linestyle="--", linewidth=1, zorder=3)
         for y in job[8]:
             self.axes.axhline(y, color="#374151", linestyle="--", linewidth=1, zorder=3)
-        self.axes.set_xlabel("Row index (axis 0)" if transpose else "Column index (axis 1)")
-        self.axes.set_ylabel("Column index (axis 1)" if transpose else "Row index (axis 0)")
-        self.axes.set_title(
-            f"/{snapshot[1].strip('/')}\npage {snapshot[2]} · {'Transposed · ' if transpose else ''}{job[3]}",
-            fontsize=10,
+        self._plot_text(
+            self.axes.xaxis.label,
+            msg("Row index (axis 0)") if transpose else msg("Column index (axis 1)"),
+        )
+        self._plot_text(
+            self.axes.yaxis.label,
+            msg("Column index (axis 1)") if transpose else msg("Row index (axis 0)"),
+        )
+        self.axes.title.set_fontsize(10)
+        self._plot_text(
+            self.axes.title,
+            msg(
+                "/{0}\npage {1} · {2}{3}",
+                snapshot[1].strip("/"),
+                snapshot[2],
+                msg("Transposed · ") if transpose else "",
+                msg(job[3]),
+            ),
         )
         for cmap, norm, label in result.scales:
-            self.figure.colorbar(
+            colorbar = self.figure.colorbar(
                 ScalarMappable(norm=norm, cmap=cmap),
                 ax=self.axes,
                 fraction=0.045,
                 pad=0.04,
                 extend="both" if job[4] else "neither",
-            ).set_label(label, fontsize=8)
+            )
+            colorbar.set_label("", fontsize=8)
+            self._plot_text(colorbar.ax.yaxis.label, label)
         if result.legend:
-            self.figure.legend(
-                handles=[Patch(facecolor=color, label=label) for label, color in result.legend],
+            legend = self.figure.legend(
+                handles=[
+                    Patch(facecolor=color, label=render(label)) for label, color in result.legend
+                ],
                 loc="outside lower center",
                 fontsize=8,
                 ncols=2,
             )
-        counts = "   ".join(f"{key}: {value:,}" for key, value in result.counts.items())
-        self.figure.suptitle(f"{snapshot[4]}\n{counts}", fontsize=8)
+            for artist, (label, _) in zip(legend.get_texts(), result.legend):
+                self._plot_text(artist, label)
+        counts = join_text(
+            "   ", (msg("{0}: {1:,}", msg(key), value) for key, value in result.counts.items())
+        )
+        self._plot_text(self.figure.suptitle("", fontsize=8), msg("{0}\n{1}", snapshot[4], counts))
         self.rendered_snapshot = snapshot
         self.rendered_transpose = transpose
         self.toolbar.update()
@@ -507,12 +665,12 @@ class GraphWindow:
             )
             r, c = (col, row) if self.rendered_transpose else (row, col)
             self.hover.configure(
-                text=f"Original index (zero-based): {index}    value = {matrix[r, c]}"
+                text=msg("Original index (zero-based): {0}    value = {1}", index, matrix[r, c])
             )
 
     def image_bytes(self):
         if not self._ready:
-            raise ValueError("Wait for a valid graph before copying or exporting.")
+            raise ValueError(msg("Wait for a valid graph before copying or exporting."))
         output = io.BytesIO()
         self.figure.savefig(output, format="png", dpi=200, facecolor="white", bbox_inches="tight")
         return output.getvalue()
@@ -521,29 +679,33 @@ class GraphWindow:
         try:
             copy_png(self.image_bytes(), self.window.winfo_id())
             self.status.configure(
-                text="Image copied to clipboard (200 DPI). Paste into your target application."
+                text=msg("Image copied to clipboard (200 DPI). Paste into your target application.")
             )
         except Exception as exc:
-            messagebox.showerror("Copy image", str(exc), parent=self.window)
+            messagebox.showerror(msg("Copy image"), error_text(exc), parent=self.window)
 
     def export(self):
         if not self._ready:
             return
         filename = filedialog.asksaveasfilename(
             parent=self.window,
-            title="Export graph",
+            title=msg("Export graph"),
             defaultextension=".png",
             initialfile="dataset_graph.png",
-            filetypes=[("PNG image", "*.png"), ("SVG image", "*.svg"), ("PDF document", "*.pdf")],
+            filetypes=[
+                (msg("PNG image"), "*.png"),
+                (msg("SVG image"), "*.svg"),
+                (msg("PDF document"), "*.pdf"),
+            ],
         )
         if filename:
             try:
                 if Path(filename).suffix.lower() not in (".png", ".svg", ".pdf"):
-                    raise ValueError("Choose PNG, SVG or PDF.")
+                    raise ValueError(msg("Choose PNG, SVG or PDF."))
                 self.figure.savefig(filename, dpi=200, facecolor="white", bbox_inches="tight")
-                self.status.configure(text=f"Exported: {filename}")
+                self.status.configure(text=msg("Exported: {0}", filename))
             except Exception as exc:
-                messagebox.showerror("Export graph", str(exc), parent=self.window)
+                messagebox.showerror(msg("Export graph"), error_text(exc), parent=self.window)
 
     def close(self):
         if self._closed:

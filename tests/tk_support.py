@@ -6,10 +6,15 @@ import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
 
+from i18n import get_language, set_language
+
 
 class HiddenTkTestCase(unittest.TestCase):
     def setUp(self):
         super().setUp()
+        previous_language = get_language()
+        set_language("en")
+        self.addCleanup(set_language, previous_language)
         self._mapped_windows = []
         self.addCleanup(self._assert_no_mapped_windows)
         # Collect destroyed Tk/Matplotlib cycles on the owning thread. A later

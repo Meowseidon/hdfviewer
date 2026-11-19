@@ -4,24 +4,27 @@ import importlib.util
 import os
 import sys
 
+from i18n import load_language, msg, render
+
 # Ensure dependencies are available
 required_packages = ("h5py", "numpy", "tksheet", "tkinterdnd2")
 missing = [name for name in required_packages if importlib.util.find_spec(name) is None]
 
 if missing:
-    print(f"Missing dependencies: {', '.join(missing)}")
-    print("Install with: python -m pip install -r requirements.txt")
+    print(render(msg("Missing dependencies: {0}", ", ".join(missing))))
+    print(render(msg("Install with: python -m pip install -r requirements.txt")))
     sys.exit(1)
 
 if importlib.util.find_spec("tkinter") is None:
-    print("Missing dependency: tkinter")
-    print("Reinstall Python with Tcl/Tk support enabled.")
+    print(render(msg("Missing dependency: tkinter")))
+    print(render(msg("Reinstall Python with Tcl/Tk support enabled.")))
     sys.exit(1)
 
 
 def main():
     from app import App
 
+    load_language()
     app = App()
 
     # If an HDF file is dropped onto the script, open it

@@ -1,12 +1,13 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from tkinter import messagebox, ttk
 
 import h5py
 import numpy as np
 import tksheet
 
 from dataset_statistics import STATISTICS_HIGHLIGHT_KINDS, statistics_mask
+from i18n import error_text, msg, render, subscribe
+from localized_ui import messagebox, ttk
 from page_controls import PageControls
 from virtual_scroll import VirtualScroll
 
@@ -58,7 +59,7 @@ def table_cells_for_statistics(data: np.ndarray, kind: str) -> list[tuple[int, i
         return [(int(row), 0) for row in np.flatnonzero(mask)]
     if mask.ndim == 2:
         return [(int(row), int(column)) for row, column in np.argwhere(mask)]
-    raise ValueError("Table highlighting requires a scalar, 1D, or 2D page")
+    raise ValueError(msg("Table highlighting requires a scalar, 1D, or 2D page"))
 
 
 class TablePanel(ttk.Frame):
@@ -82,6 +83,18 @@ class TablePanel(ttk.Frame):
         self._window_offsets = [0, 0]
 
         self._build_ui()
+        self._menu_labels = {
+            key: value for key, value in self._sheet.ops.items() if key.endswith("_label")
+        }
+        self._language_changed()
+        subscribe(self._language_changed)
+
+    def _language_changed(self):
+        if self.winfo_exists():
+            self._sheet.set_options(
+                redraw=False, **{key: render(value) for key, value in self._menu_labels.items()}
+            )
+            self._sheet.MT.create_rc_menus()
 
     def _build_ui(self):
         self._info_bar = ttk.Label(self, anchor="w", padding=(6, 2))
@@ -212,9 +225,11 @@ class TablePanel(ttk.Frame):
         self._sheet.reset_undos()
         self._refresh_highlight(data)
 
-        shape_str = "null" if info["shape"] is None else "×".join(str(s) for s in info["shape"])
+        shape_str = (
+            msg("null") if info["shape"] is None else "×".join(str(s) for s in info["shape"])
+        )
         self._info_bar.config(
-            text=f" {info['path']}   shape: ({shape_str})   dtype: {info['dtype']}"
+            text=msg(" {0}   shape: ({1})   dtype: {2}", info["path"], shape_str, info["dtype"])
         )
         if notify_graph:
             self.event_generate("<<GraphViewChanged>>")
@@ -237,7 +252,7 @@ class TablePanel(ttk.Frame):
 
     def set_highlight_kind(self, kind: str):
         if kind not in STATISTICS_HIGHLIGHT_KINDS:
-            raise ValueError(f"Unsupported table highlight kind: {kind}")
+            raise ValueError(msg("Unsupported table highlight kind: {0}", kind))
         self._highlight_kind = kind
         self._refresh_current_highlight()
 
@@ -345,7 +360,7 @@ class TablePanel(ttk.Frame):
             self._reload_current_slice(notify_graph=False)
         except Exception as exc:
             self._window_offsets = old_offsets
-            messagebox.showerror("Read Dataset", str(exc), parent=self)
+            messagebox.showerror(msg("Read Dataset"), error_text(exc), parent=self)
             return False
         self._sheet.deselect("all")
         nrows = len(self._sheet.MT.row_positions) - 1
@@ -370,7 +385,7 @@ class TablePanel(ttk.Frame):
             return
         size = self._current_info["shape"][axis]
         if start < 0 or start >= size:
-            raise ValueError("Table position is outside the Dataset")
+            raise ValueError(msg("Table position is outside the Dataset"))
         if not self._try_sync_to_cache():
             return
         limit = (TABLE_WINDOW_ROWS, TABLE_WINDOW_COLUMNS)[axis]
@@ -407,7 +422,7 @@ class TablePanel(ttk.Frame):
         except Exception as exc:
             self._dim_indices = previous
             self._refresh_dim_labels()
-            messagebox.showerror("Read Dataset", str(exc), parent=self)
+            messagebox.showerror(msg("Read Dataset"), error_text(exc), parent=self)
             return False
         self._refresh_dim_labels()
         self._update_status()
@@ -482,12 +497,12 @@ class TablePanel(ttk.Frame):
 
     def _prepare_column_deletion(self, event=None):
         if not self._modifications_enabled or not self._current_ds_path:
-            raise RuntimeError("Dataset editing is disabled")
+            raise RuntimeError(msg("Dataset editing is disabled"))
         try:
             self.sync_to_cache()
             self._hdf.validate_column_deletion(self._current_ds_path)
         except Exception as exc:
-            messagebox.showerror("Delete Columns", str(exc), parent=self)
+            messagebox.showerror(msg("Delete Columns"), error_text(exc), parent=self)
             # tksheet cancels its operation when a begin binding raises.
             raise
 
@@ -496,12 +511,12 @@ class TablePanel(ttk.Frame):
 
     def _prepare_structure_edit(self, axis: int):
         if not self._modifications_enabled or not self._current_ds_path:
-            raise RuntimeError("Dataset editing is disabled")
+            raise RuntimeError(msg("Dataset editing is disabled"))
         try:
             self.sync_to_cache()
             self._hdf.validate_structure_edit(self._current_ds_path, axis)
         except Exception as exc:
-            messagebox.showerror("Edit Dataset Structure", str(exc), parent=self)
+            messagebox.showerror(msg("Edit Dataset Structure"), error_text(exc), parent=self)
             raise
 
     def set_editing_blocked(self, blocked: bool):
@@ -534,7 +549,7 @@ class TablePanel(ttk.Frame):
         try:
             self.sync_to_cache()
         except (ValueError, TypeError, OverflowError) as exc:
-            messagebox.showerror("Invalid Cell Value", str(exc), parent=self)
+            messagebox.showerror(msg("Invalid Cell Value"), error_text(exc), parent=self)
             return False
         return True
 
@@ -643,7 +658,7 @@ class TablePanel(ttk.Frame):
                     return False
             elif val is None or val == 0 or val == 1:
                 return bool(val)
-            raise ValueError("Boolean cells accept True, False, 1, or 0")
+            raise ValueError(msg("Boolean cells accept True, False, 1, or 0"))
         string_info = h5py.check_string_dtype(dtype)
         if string_info is not None and dtype.kind == "O":
             if val is None:
@@ -651,51 +666,51 @@ class TablePanel(ttk.Frame):
             encoded = val if isinstance(val, bytes) else str(val).encode(string_info.encoding)
             encoded.decode(string_info.encoding)
             if b"\x00" in encoded:
-                raise ValueError("Variable-length HDF strings cannot contain NUL characters")
+                raise ValueError(msg("Variable-length HDF strings cannot contain NUL characters"))
             return encoded
         if np.issubdtype(dtype, np.bytes_):
             encoded = val if isinstance(val, bytes) else str(val).encode("utf-8")
             if len(encoded) > dtype.itemsize:
                 raise ValueError(
-                    f"String exceeds the Dataset's {dtype.itemsize}-byte cell capacity"
+                    msg("String exceeds the Dataset's {0}-byte cell capacity", dtype.itemsize)
                 )
             return encoded
         if np.issubdtype(dtype, np.str_):
             text = str(val)
             if len(text) > dtype.itemsize // 4:
-                raise ValueError("String exceeds the Dataset's cell capacity")
+                raise ValueError(msg("String exceeds the Dataset's cell capacity"))
             return text
         if val is None or (isinstance(val, str) and not val.strip()):
             return 0
         if dtype.kind in "iu":
             value = int(val)
             if not isinstance(val, str) and val != value:
-                raise ValueError("Integer cells require a whole number")
+                raise ValueError(msg("Integer cells require a whole number"))
             bounds = np.iinfo(dtype)
             if not bounds.min <= value <= bounds.max:
-                raise ValueError(f"Value {value} is outside the range of {dtype}")
+                raise ValueError(msg("Value {0} is outside the range of {1}", value, dtype))
             return value
         if dtype.kind in "fc":
             try:
                 with np.errstate(over="raise", invalid="raise"):
                     value = dtype.type(val)
             except FloatingPointError as exc:
-                raise ValueError(f"Value is outside the range of {dtype}") from exc
+                raise ValueError(msg("Value is outside the range of {0}", dtype)) from exc
             if isinstance(val, str) and np.isinf(value) and "inf" not in val.casefold():
-                raise ValueError(f"Value is outside the range of {dtype}")
+                raise ValueError(msg("Value is outside the range of {0}", dtype))
             return value
-        raise ValueError(f"Editing cells with dtype {dtype} is unsupported")
+        raise ValueError(msg("Editing cells with dtype {0} is unsupported", dtype))
 
     def _update_status(self):
         if not self._current_info:
             return
         info = self._current_info
         shape = info["shape"]
-        status = f"  shape: {shape}"
+        status = msg("  shape: {0}", shape)
         if self._dim_indices:
-            status += f"  |  slice: {self._dim_indices}"
+            status += msg("  |  slice: {0}", self._dim_indices)
         if self._dirty:
-            status += "  [modified]"
+            status += msg("  [modified]")
             self._status_bar.config(text=status, foreground="red")
         else:
             self._status_bar.config(text=status, foreground="")

@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from i18n import msg
 from windows_launcher import build_launcher
 
 EXTENSION = ".hdf"
@@ -33,8 +34,8 @@ class Association:
     @property
     def description(self):
         if not self.prog_id:
-            return "No default application"
-        return f"{self.name or self.prog_id}\n{self.executable or self.prog_id}"
+            return msg("No default application")
+        return msg("{0}\n{1}", self.name or self.prog_id, self.executable or self.prog_id)
 
     def matches(self, other):
         identities = {self.prog_id.casefold(), other.prog_id.casefold()}
@@ -51,7 +52,7 @@ class Association:
 
 def _require_windows():
     if sys.platform != "win32":
-        raise OSError("File associations are available on Windows only.")
+        raise OSError(msg("File associations are available on Windows only."))
 
 
 def _query_string(kind, association=EXTENSION):
@@ -72,11 +73,11 @@ def _query_string(kind, association=EXTENSION):
     if result == 0x80070483:  # HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)
         return ""
     if result != 1 or not 0 < length.value <= 32768:
-        raise OSError(f"Cannot query the Windows file association (0x{result:08X}).")
+        raise OSError(msg("Cannot query the Windows file association (0x{0:08X}).", result))
     buffer = ctypes.create_unicode_buffer(length.value)
     result = query(flags, kind, association, None, buffer, ctypes.byref(length)) & 0xFFFFFFFF
     if result != 0:
-        raise OSError(f"Cannot read the Windows file association (0x{result:08X}).")
+        raise OSError(msg("Cannot read the Windows file association (0x{0:08X}).", result))
     return buffer.value
 
 
@@ -86,7 +87,7 @@ def current_association():
         return Association("", "", "", "")
     current = Association(prog_id, _query_string(4), _query_string(2), _query_string(1))
     if prog_id != _query_string(20):
-        raise OSError("The default application changed while reading it. Please refresh.")
+        raise OSError(msg("The default application changed while reading it. Please refresh."))
     return current
 
 
@@ -108,7 +109,7 @@ def launch_command():
     # Windows paths cannot contain quotes; quote every argument, including %1.
     command = " ".join('"' + arg + '"' for arg in args)
     if any('"' in arg for arg in args):
-        raise OSError("The application path contains an invalid quote.")
+        raise OSError(msg("The application path contains an invalid quote."))
     return command + ' "%1"'
 
 
@@ -120,9 +121,9 @@ def register_application():
     command = launch_command()
     executable = command.split('"')[1]
     entries = [
-        (rf"Software\Classes\{PROG_ID}", "", "HDF file"),
-        (rf"Software\Classes\{PROG_ID}\Application", "ApplicationName", APP_NAME),
-        (rf"Software\Classes\{PROG_ID}\shell\open\command", "", command),
+        (f"Software\\Classes\\{PROG_ID}", "", "HDF file"),
+        (f"Software\\Classes\\{PROG_ID}\\Application", "ApplicationName", APP_NAME),
+        (f"Software\\Classes\\{PROG_ID}\\shell\\open\\command", "", command),
         (r"Software\Classes\Applications\hdfviewer.exe", "FriendlyAppName", APP_NAME),
         (r"Software\Classes\Applications\hdfviewer.exe\shell\open\command", "", command),
         (r"Software\Classes\Applications\hdfviewer.exe\SupportedTypes", EXTENSION, ""),
@@ -147,7 +148,9 @@ class AssociationManager:
         if backup_path is None:
             local = os.environ.get("LOCALAPPDATA")
             if not local:
-                raise OSError("LOCALAPPDATA is not available; cannot locate the backup folder.")
+                raise OSError(
+                    msg("LOCALAPPDATA is not available; cannot locate the backup folder.")
+                )
             backup_path = Path(local) / "hdfviewer" / "hdf-association.json"
         self.backup_path = Path(backup_path)
 
@@ -158,7 +161,7 @@ class AssociationManager:
         except FileNotFoundError:
             return None
         except (ValueError, UnicodeError) as error:
-            raise ValueError(f"Cannot read the association backup: {error}") from error
+            raise ValueError(msg("Cannot read the association backup: {0}", error)) from error
         if (
             not isinstance(record, dict)
             or record.get("version") != 1
@@ -168,7 +171,7 @@ class AssociationManager:
             or set(record["association"]) != {"prog_id", "name", "executable", "command"}
             or not all(isinstance(value, str) for value in record["association"].values())
         ):
-            raise ValueError("The association backup has an unsupported or invalid format.")
+            raise ValueError(msg("The association backup has an unsupported or invalid format."))
         return record
 
     def backup(self, *, replace=False):
@@ -178,7 +181,7 @@ class AssociationManager:
         association = current_association()
         if association.prog_id.casefold() == PROG_ID.casefold():
             raise ValueError(
-                "hdfviewer is already the default; there is no previous app to back up."
+                msg("hdfviewer is already the default; there is no previous app to back up.")
             )
         record = {
             "version": 1,
@@ -212,12 +215,13 @@ class AssociationManager:
         _require_windows()
         record = self.load_backup()
         if record is None:
-            raise ValueError("No association backup is available.")
+            raise ValueError(msg("No association backup is available."))
         previous = Association(**record["association"])
         if not previous.prog_id:
             raise ValueError(
-                "The backup records no default application. Windows Settings cannot reliably "
-                "restore an unassigned state. Choose an application for .hdf manually."
+                msg(
+                    "The backup records no default application. Windows Settings cannot reliably restore an unassigned state. Choose an application for .hdf manually."
+                )
             )
         # Never execute a command taken from the backup, or write its ProgID to UserChoice.
         os.startfile(SETTINGS_URI)

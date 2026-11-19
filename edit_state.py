@@ -1,5 +1,7 @@
 import os
 
+from i18n import msg
+
 
 class EditState:
     def __init__(self):
@@ -18,7 +20,7 @@ class EditState:
 
     @property
     def file_basename(self) -> str:
-        return os.path.basename(self._file) if self._file else "(no file)"
+        return os.path.basename(self._file) if self._file else msg("(no file)")
 
     def mark_dirty(self, dataset_path: str):
         self._dirty.add(dataset_path)

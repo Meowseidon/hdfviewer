@@ -18,6 +18,7 @@ from hdf_clipboard import (
     estimate_size,
     has_reference_dtype,
 )
+from i18n import error_text, msg
 
 HDF_IO_LOCK = RLock()
 
@@ -99,7 +100,7 @@ class HdfManager:
 
     def _ensure(self):
         if self._file is None:
-            raise RuntimeError("No file open")
+            raise RuntimeError(msg("No file open"))
 
     def _is_deleted(self, path: str) -> bool:
         path = path.strip("/")
@@ -174,27 +175,29 @@ class HdfManager:
     def _validate_object_name(name: str) -> str:
         normalized = name.strip()
         if not normalized:
-            raise ClipboardError("The name cannot be empty")
+            raise ClipboardError(msg("The name cannot be empty"))
         if "/" in normalized or normalized in (".", ".."):
-            raise ClipboardError("The name cannot contain '/' or be '.' or '..'")
+            raise ClipboardError(msg("The name cannot contain '/' or be '.' or '..'"))
         return normalized
 
     def _check_name_available(self, path: str, ignore_actual: str | None = None):
         if self._is_deleted(path):
-            raise ClipboardError(f"/{path} is marked for deletion; save or reopen the file first")
+            raise ClipboardError(
+                msg("/{0} is marked for deletion; save or reopen the file first", path)
+            )
         if self._staged_resolve(path) is not None:
-            raise ClipboardError(f"/{path} already exists in this file")
+            raise ClipboardError(msg("/{0} already exists in this file", path))
         if any(path == target for target in self._renamed.values()):
-            raise ClipboardError(f"/{path} already exists in this file")
+            raise ClipboardError(msg("/{0} already exists in this file", path))
         actual = self._actual_path(path)
         if ignore_actual is not None and actual == ignore_actual:
             # Renaming an object back to the name it had before an unsaved rename.
             return
         if self._link_exists(actual):
             if self._is_visible_path(path):
-                raise ClipboardError(f"/{path} already exists in this file")
+                raise ClipboardError(msg("/{0} already exists in this file", path))
             raise ClipboardError(
-                f"/{path} is still used by an unsaved rename; save or reopen the file first"
+                msg("/{0} is still used by an unsaved rename; save or reopen the file first", path)
             )
 
     def _staged_resolve(self, path: str) -> tuple[str, _StagedObject] | None:
@@ -259,9 +262,11 @@ class HdfManager:
         ]
         if external:
             raise ValueError(
-                f"Unsaved object '{path}' is still linked as "
-                + ", ".join(f"'{item}'" for item in sorted(external))
-                + "; delete those links before saving or reopen the file"
+                msg(
+                    "Unsaved object '{0}' is still linked as {1}; delete those links before saving or reopen the file",
+                    path,
+                    ", ".join("'" + item + "'" for item in sorted(external)),
+                )
             )
         for item in removed:
             del self._staged[item]
@@ -293,7 +298,7 @@ class HdfManager:
             self._ensure()
             path = path.strip("/")
             if not path or path == ".":
-                raise ValueError("The root Group cannot be deleted")
+                raise ValueError(msg("The root Group cannot be deleted"))
             staged = self._staged_entry(path)
             if staged is not None:
                 self._remove_staged(staged[0])
@@ -317,7 +322,7 @@ class HdfManager:
             self.validate_structure_edit(path, axis)
             data = self.read_data(path)
             if not positions or any(index < 0 or index >= data.shape[axis] for index in positions):
-                raise ValueError("Invalid row/column selection")
+                raise ValueError(msg("Invalid row/column selection"))
             self._cache[path] = np.delete(data, sorted(set(positions)), axis=axis)
             self._dirty.add(path)
 
@@ -331,7 +336,7 @@ class HdfManager:
             data = self.read_data(path)
             for position in sorted(set(positions)):
                 if position < 0 or position > data.shape[axis]:
-                    raise ValueError("Invalid insertion position")
+                    raise ValueError(msg("Invalid insertion position"))
                 shape = list(data.shape)
                 shape[axis] = 1
                 empty = np.zeros(shape, dtype=data.dtype)
@@ -353,13 +358,17 @@ class HdfManager:
         with HDF_IO_LOCK:
             info = self.get_dataset_info(path)
             if axis not in (0, 1) or info["ndim"] <= axis:
-                raise ValueError("This Dataset does not have the requested row/column axis")
+                raise ValueError(msg("This Dataset does not have the requested row/column axis"))
             if self._staged_resolve(path) is not None:
-                raise ValueError("Structural editing is unsupported for unsaved pasted Datasets")
+                raise ValueError(
+                    msg("Structural editing is unsupported for unsaved pasted Datasets")
+                )
             ds = self._file[self._actual_path(path)]
             if ds.is_virtual or ds.external or h5py.h5o.get_info(ds.id).rc > 1:
                 raise ValueError(
-                    "Structural editing is unsupported for virtual, external, or multiply linked Datasets"
+                    msg(
+                        "Structural editing is unsupported for virtual, external, or multiply linked Datasets"
+                    )
                 )
             self._validate_reference_free_structure()
 
@@ -368,11 +377,15 @@ class HdfManager:
         # rejection also covers region selections and dimension-scale attributes.
         def check(path, obj):
             if isinstance(obj, h5py.Dataset) and has_reference_dtype(obj.dtype):
-                raise ValueError(f"Structural editing is blocked by references in /{path}")
+                raise ValueError(msg("Structural editing is blocked by references in /{0}", path))
             for key in obj.attrs:
                 if has_reference_dtype(obj.attrs.get_id(key).dtype):
                     raise ValueError(
-                        f"Structural editing is blocked by references in /{path} attribute '{key}'"
+                        msg(
+                            "Structural editing is blocked by references in /{0} attribute '{1}'",
+                            path,
+                            key,
+                        )
                     )
 
         check("", self._file)
@@ -419,7 +432,7 @@ class HdfManager:
             elif isinstance(resolved[1], _StagedGroup):
                 concrete = resolved[0]
             else:
-                raise TypeError(f"/{group_path} is not a Group")
+                raise TypeError(msg("/{0} is not a Group", group_path))
             items.extend(self._staged_children(concrete, group_path))
             items.sort(key=lambda x: (x["type"] != "group", x["name"].lower()))
             return items
@@ -535,7 +548,7 @@ class HdfManager:
             self._ensure()
             path = path.strip("/")
             if self._staged_resolve(path) is not None:
-                raise ClipboardError("Save the file before copying an unsaved pasted object")
+                raise ClipboardError(msg("Save the file before copying an unsaved pasted object"))
             if self._is_deleted(path) or not self._is_visible_path(path):
                 raise KeyError(path)
             return estimate_size(self._file[self._actual_path(path)])
@@ -546,13 +559,13 @@ class HdfManager:
             self._ensure()
             path = path.strip("/")
             if self._staged_resolve(path) is not None:
-                raise ClipboardError("Save the file before copying an unsaved pasted object")
+                raise ClipboardError(msg("Save the file before copying an unsaved pasted object"))
             if self._is_deleted(path) or not self._is_visible_path(path):
                 raise KeyError(path)
             actual = self._actual_path(path)
             obj = self._file[actual]
             if not isinstance(obj, (h5py.Group, h5py.Dataset)):
-                raise ClipboardError(f"/{path} is not a Group or Dataset")
+                raise ClipboardError(msg("/{0} is not a Group or Dataset", path))
             # A disk-only walk must not silently drop new children, including
             # children reached through a different hard link to the same Group.
             pending_parents = set()
@@ -565,7 +578,7 @@ class HdfManager:
             def validate_group(group):
                 if h5py.h5o.get_info(group.id).addr in pending_parents:
                     raise ClipboardError(
-                        "Save the file before copying a Group containing unsaved new objects"
+                        msg("Save the file before copying a Group containing unsaved new objects")
                     )
 
             # An edited Dataset can be encountered first under another hard-link
@@ -579,7 +592,9 @@ class HdfManager:
                 data = self._cache[dirty]
                 if address in dirty_data and dirty_data[address] is not data:
                     raise ClipboardError(
-                        "Save the file before copying Datasets edited through multiple hard links"
+                        msg(
+                            "Save the file before copying Datasets edited through multiple hard links"
+                        )
                     )
                 dirty_data[address] = data
 
@@ -651,22 +666,22 @@ class HdfManager:
             return
         if self._is_deleted(canonical_parent):
             raise ClipboardError(
-                f"/{display_parent} is marked for deletion; save or reopen the file first"
+                msg("/{0} is marked for deletion; save or reopen the file first", display_parent)
             )
         if not self._is_visible_path(canonical_parent):
-            raise ClipboardError(f"/{display_parent} does not exist in this file")
+            raise ClipboardError(msg("/{0} does not exist in this file", display_parent))
         resolved = self._staged_resolve(canonical_parent)
         if resolved is not None:
             if not isinstance(resolved[1], _StagedGroup):
-                raise ClipboardError(f"/{display_parent} is not a Group")
+                raise ClipboardError(msg("/{0} is not a Group", display_parent))
             return
         actual = self._actual_path(canonical_parent)
         try:
             parent = self._file[actual]
         except KeyError as exc:
-            raise ClipboardError(f"/{display_parent} does not exist in this file") from exc
+            raise ClipboardError(msg("/{0} does not exist in this file", display_parent)) from exc
         if not isinstance(parent, h5py.Group):
-            raise ClipboardError(f"/{display_parent} is not a Group")
+            raise ClipboardError(msg("/{0} is not a Group", display_parent))
 
     def create_group(self, parent_path: str, name: str) -> str:
         """Stage an empty Group below parent_path; returns its tree path."""
@@ -689,7 +704,7 @@ class HdfManager:
             self._ensure()
             path = path.strip("/")
             if not path or path == ".":
-                raise ClipboardError("The root Group cannot be renamed")
+                raise ClipboardError(msg("The root Group cannot be renamed"))
             name = self._validate_object_name(name)
             parent, _, _ = path.rpartition("/")
             new_display = f"{parent}/{name}" if parent else name
@@ -701,7 +716,7 @@ class HdfManager:
                 entry_path, _ = staged
                 if entry_path != path:
                     raise ClipboardError(
-                        "Renaming inside a hard-linked pasted Group is unsupported; save first"
+                        msg("Renaming inside a hard-linked pasted Group is unsupported; save first")
                     )
                 self._check_name_available(new_display)
                 canonical_parent = self._canonical_path(parent)
@@ -719,7 +734,7 @@ class HdfManager:
             ancestor = actual.rpartition("/")[0]
             while ancestor:
                 if h5py.h5o.get_info(self._file[ancestor].id).rc > 1:
-                    raise ClipboardError("Renaming inside a hard-linked Group is unsupported")
+                    raise ClipboardError(msg("Renaming inside a hard-linked Group is unsupported"))
                 ancestor = ancestor.rpartition("/")[0]
             self._check_name_available(new_display, ignore_actual=actual)
             self._rekey_state(path, new_display)
@@ -768,12 +783,12 @@ class HdfManager:
             staged = self._staged_resolve(ds_path)
             if staged is not None:
                 if not isinstance(staged[1], _StagedDataset):
-                    raise TypeError(f"{ds_path} is not a dataset")
+                    raise TypeError(msg("{0} is not a dataset", ds_path))
                 return self._staged_dataset_info(ds_path.strip("/"), staged[1])
             display_path = ds_path.strip("/")
             ds = self._file[self._actual_path(display_path)]
             if not isinstance(ds, h5py.Dataset):
-                raise TypeError(f"{ds_path} is not a dataset")
+                raise TypeError(msg("{0} is not a dataset", ds_path))
             data = self._cache.get(display_path)
             shape = tuple(data.shape) if data is not None else ds.shape
             return {
@@ -795,17 +810,17 @@ class HdfManager:
             if staged is not None:
                 concrete, node = staged
                 if not isinstance(node, _StagedDataset):
-                    raise TypeError(f"{ds_path} is not a dataset")
+                    raise TypeError(msg("{0} is not a dataset", ds_path))
                 data = self._staged_dataset_data(concrete, node)
                 if data is None:
-                    raise ValueError("Null Datasets have no data values")
+                    raise ValueError(msg("Null Datasets have no data values"))
                 return data
             display_path = ds_path.strip("/")
             if display_path in self._cache:
                 return self._cache[display_path]
             ds = self._file[self._actual_path(display_path)]
             if ds.shape is None:
-                raise ValueError("Null Datasets have no data values")
+                raise ValueError(msg("Null Datasets have no data values"))
             raw_data = ds[()] if ds.ndim == 0 else ds[:]
             data = np.asarray(raw_data, dtype=ds.dtype)
             self._cache[display_path] = data
@@ -826,7 +841,7 @@ class HdfManager:
         with HDF_IO_LOCK:
             info = self.get_dataset_info(ds_path)
             if info["is_null"]:
-                raise ValueError("Null Datasets have no data values")
+                raise ValueError(msg("Null Datasets have no data values"))
             ndim, shape = info["ndim"], info["shape"]
             page_indices = tuple(dim_indices[: max(0, ndim - 2)])
             page_indices += (0,) * max(0, ndim - 2 - len(page_indices))
@@ -858,9 +873,17 @@ class HdfManager:
             validate_statistics_dtype(info["dtype_obj"])
         shape = info["shape"]
         if shape is None:
-            raise ValueError("Null Datasets have no data values")
+            raise ValueError(msg("Null Datasets have no data values"))
         totals = dict.fromkeys(
-            ("Total", "Zero", "Non-zero", "Positive", "Negative", "Non-negative"), 0
+            (
+                "Total",
+                "Zero",
+                "Non-zero",
+                "Positive",
+                "Negative",
+                "Non-negative",
+            ),
+            0,
         )
         if page_indices is not None and any(size == 0 for size in shape[2:]):
             return totals
@@ -968,8 +991,10 @@ class HdfManager:
         except Exception as exc:
             self._file = h5py.File(self._path, "r")
             raise OSError(
-                "Cannot obtain write access. Close other applications using this HDF "
-                "or use Save As. Unsaved edits are retained.\n\n" + str(exc)
+                msg(
+                    "Cannot obtain write access. Close other applications using this HDF or use Save As. Unsaved edits are retained.\n\n{0}",
+                    error_text(exc),
+                )
             ) from exc
         try:
             yield
@@ -991,10 +1016,11 @@ class HdfManager:
                         obj.visititems(lambda _name, _child: None)
                 except Exception as exc:
                     raise RuntimeError(
-                        f"Cannot delete /{path}: its structure is unreadable.\n"
-                        "Use File > Repair / Rebuild HDF and exclude this path.\n"
-                        "No edits were written by this save attempt.\n\n"
-                        f"{exc}"
+                        msg(
+                            "Cannot delete /{0}: its structure is unreadable.\nUse File > Repair / Rebuild HDF and exclude this path.\nNo edits were written by this save attempt.\n\n{1}",
+                            path,
+                            exc,
+                        )
                     ) from exc
             created = self._create_staged()
             for ds_path in sorted(to_save):
@@ -1007,7 +1033,7 @@ class HdfManager:
                 try:
                     self._write_dataset(ds_path, self._cache[ds_path])
                 except Exception as e:
-                    raise RuntimeError(f"Failed to save {ds_path}: {e}") from e
+                    raise RuntimeError(msg("Failed to save {0}: {1}", ds_path, e)) from e
             for path in sorted(self._deleted):
                 if path in self._file:
                     del self._file[path]
@@ -1033,12 +1059,16 @@ class HdfManager:
                     if current == old or current.startswith(old + "/"):
                         current = new + current[len(old) :]
                 if not self._link_exists(current):
-                    raise RuntimeError(f"Cannot rename to /{target}: /{current} no longer exists")
+                    raise RuntimeError(
+                        msg("Cannot rename to /{0}: /{1} no longer exists", target, current)
+                    )
                 if current == target:
                     # An ancestor move already placed this object at the target.
                     continue
                 if self._link_exists(target):
-                    raise RuntimeError(f"Cannot rename to /{target}: the name already exists")
+                    raise RuntimeError(
+                        msg("Cannot rename to /{0}: the name already exists", target)
+                    )
                 self._file.move(current, target)
                 applied.append((current, target))
         except Exception:
@@ -1066,7 +1096,7 @@ class HdfManager:
                 parent_path, _, name = path.rpartition("/")
                 parent = self._file[parent_path] if parent_path else self._file
                 if not isinstance(parent, h5py.Group):
-                    raise RuntimeError(f"the parent of /{path} is not a Group")
+                    raise RuntimeError(msg("the parent of /{0} is not a Group", path))
                 if isinstance(node, _StagedLink):
                     parent[name] = self._file[node.target]
                     created.append(path)
@@ -1086,7 +1116,7 @@ class HdfManager:
                     obj.attrs.create(attribute.name, attribute.value, dtype=attribute.dtype)
         except Exception as exc:
             self._discard_created(created)
-            raise RuntimeError(f"Failed to create pasted object /{path}: {exc}") from exc
+            raise RuntimeError(msg("Failed to create pasted object /{0}: {1}", path, exc)) from exc
         return created
 
     def _discard_created(self, created: list[str]):

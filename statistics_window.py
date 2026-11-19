@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import tkinter as tk
 from collections.abc import Callable, Mapping
-from tkinter import ttk
 
 from dataset_statistics import STATISTICS_HIGHLIGHT_KINDS
+from i18n import join_text, msg
+from localized_ui import tk, ttk
 
 
 class StatisticsWindow:
@@ -20,7 +20,7 @@ class StatisticsWindow:
         self._on_clear_highlight = on_clear_highlight or (lambda: None)
         self._highlight_buttons: dict[str, ttk.Button] = {}
         self.window = tk.Toplevel(parent)
-        self.window.title("Dataset Statistics")
+        self.window.title(msg("Dataset Statistics"))
         self.window.geometry("430x320")
         self.window.minsize(360, 240)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
@@ -34,16 +34,16 @@ class StatisticsWindow:
         self.highlight_frame = ttk.Frame(self.window)
         self.highlight_frame.pack(fill="x", padx=10, pady=(0, 8))
         self.clear_highlight_button = ttk.Button(
-            self.window, text="Clear table highlight", command=self._clear_highlight
+            self.window, text=msg("Clear table highlight"), command=self._clear_highlight
         )
         self.clear_highlight_button.pack(pady=(0, 10))
-        ttk.Button(self.window, text="Close", command=self.close).pack(pady=(0, 10))
+        ttk.Button(self.window, text=msg("Close"), command=self.close).pack(pady=(0, 10))
 
     def show_running(self, dataset_path: str, scope: str, page_indices: tuple[int, ...]):
         self._show_window()
         self.status_label.configure(text=self._header(dataset_path, scope, page_indices))
         self._clear_highlight_buttons()
-        self._set_output("Calculating statistics...")
+        self._set_output(msg("Calculating statistics..."))
 
     def show_result(
         self,
@@ -54,7 +54,7 @@ class StatisticsWindow:
     ):
         self._show_window()
         self.status_label.configure(text=self._header(dataset_path, scope, page_indices))
-        self._set_output("Click a statistic to highlight matching cells in the table.")
+        self._set_output(msg("Click a statistic to highlight matching cells in the table."))
         self._set_highlight_buttons(values)
 
     def show_error(self, text: str):
@@ -65,7 +65,9 @@ class StatisticsWindow:
 
     def show_stale(self):
         self._show_window()
-        self.status_label.configure(text="Dataset or file changed; statistics result discarded.")
+        self.status_label.configure(
+            text=msg("Dataset or file changed; statistics result discarded.")
+        )
         self._clear_highlight_buttons()
         self._set_output("")
 
@@ -75,13 +77,15 @@ class StatisticsWindow:
             if name in STATISTICS_HIGHLIGHT_KINDS:
                 button = ttk.Button(
                     self.highlight_frame,
-                    text=f"{name}: {value:,}",
+                    text=msg("{0}: {1:,}", msg(name), value),
                     command=lambda kind=name: self._on_highlight(kind),
                 )
                 button.pack(fill="x", pady=1)
                 self._highlight_buttons[name] = button
             else:
-                ttk.Label(self.highlight_frame, text=f"{name}: {value:,}").pack(anchor="w", pady=1)
+                ttk.Label(self.highlight_frame, text=msg("{0}: {1:,}", msg(name), value)).pack(
+                    anchor="w", pady=1
+                )
 
     def _clear_highlight_buttons(self):
         for child in self.highlight_frame.winfo_children():
@@ -103,10 +107,10 @@ class StatisticsWindow:
 
     @staticmethod
     def _header(dataset_path: str, scope: str, page_indices: tuple[int, ...]) -> str:
-        lines = [f"Dataset: /{dataset_path.strip('/')}", f"Scope: {scope}"]
+        lines = [msg("Dataset: /{0}", dataset_path.strip("/")), msg("Scope: {0}", msg(scope))]
         if scope == "Current Page":
-            lines.append(f"Page indices: {list(page_indices)}")
-        return "\n".join(lines)
+            lines.append(msg("Page indices: {0}", list(page_indices)))
+        return join_text("\n", lines)
 
     def close(self):
         self._on_close()

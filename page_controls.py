@@ -1,7 +1,7 @@
 """Editable, zero-based high-dimensional slice navigation shared by both views."""
 
-import tkinter as tk
-from tkinter import messagebox, ttk
+from i18n import msg
+from localized_ui import messagebox, tk, ttk
 
 
 class PageControls(ttk.Frame):
@@ -31,7 +31,7 @@ class PageControls(ttk.Frame):
                     padx=(0, 12),
                     pady=2,
                 )
-                ttk.Label(frame, text=f"Dim {axis + 2}:").pack(side="left")
+                ttk.Label(frame, text=msg("Dim {0}:", axis + 2)).pack(side="left")
                 previous = ttk.Button(
                     frame, text="◀", width=3, command=lambda a=axis: self.step(a, -1)
                 )
@@ -41,7 +41,7 @@ class PageControls(ttk.Frame):
                 entry.pack(side="left")
                 entry.bind("<Return>", self.submit)
                 entry.bind("<Escape>", lambda _: self.set_page(self.shape, self.page))
-                ttk.Label(frame, text=f" / {max(0, size - 1)}").pack(side="left")
+                ttk.Label(frame, text=msg(" / {0}", max(0, size - 1))).pack(side="left")
                 following = ttk.Button(
                     frame, text="▶", width=3, command=lambda a=axis: self.step(a, 1)
                 )
@@ -50,7 +50,7 @@ class PageControls(ttk.Frame):
                 self.entries.append(entry)
                 self._buttons.append((previous, following))
             if shape:
-                self.go = ttk.Button(self, text="Go", width=4, command=self.submit)
+                self.go = ttk.Button(self, text=msg("Go"), width=4, command=self.submit)
                 self.go.grid(
                     row=(len(shape) - 1) // self.columns,
                     column=(len(shape) - 1) % self.columns + 1,
@@ -76,8 +76,8 @@ class PageControls(ttk.Frame):
                 raise ValueError
         except ValueError:
             messagebox.showerror(
-                "Slice index",
-                "Enter a zero-based integer within each dimension's range.",
+                msg("Slice index"),
+                msg("Enter a zero-based integer within each dimension's range."),
                 parent=self,
             )
             self.set_page(self.shape, self.page)
