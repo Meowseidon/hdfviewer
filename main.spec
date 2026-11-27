@@ -8,7 +8,8 @@ a = Analysis(
     datas=[],
     hiddenimports=[],
     hookspath=[],
-    hooksconfig={},
+    # The application embeds TkAgg; do not auto-select an installed Qt backend.
+    hooksconfig={'matplotlib': {'backends': ['TkAgg']}},
     runtime_hooks=[],
     excludes=[],
     noarchive=False,

@@ -121,7 +121,11 @@ python -m pip install -r requirements-dev.txt
 pyinstaller main.spec
 ```
 
-生成文件位于 `dist/`，不会纳入 Git。
+生成单文件 `dist/hdfviewer.exe`，不会纳入 Git。EXE 内置 Python、Tcl/Tk、
+HDF5、NumPy、Matplotlib 等运行依赖，可直接复制到 Windows x64 电脑运行，
+无需另装 Python、依赖包或 Visual C++ 运行库，也不需要附带源码或 DLL 目录。
+首次启动会将内置组件解压到系统临时目录，因此启动可能需要数秒。
+绘图后端固定为 TkAgg，避免因构建环境中安装了其他 GUI 库而额外打包。
 
 ## 检查
 
