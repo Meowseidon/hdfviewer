@@ -25,6 +25,7 @@ class TreePanel(ttk.Frame):
         self._hdf = None
         self._loaded_groups: set[str] = set()
         self._suppress_select_events = False
+        self._io_blocked = False
 
         self.tree = ttk.Treeview(self, show="tree")
         vsb = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
@@ -66,6 +67,8 @@ class TreePanel(ttk.Frame):
         return self._context_menu.index("end")
 
     def _show_context_menu(self, event):
+        if self._io_blocked:
+            return
         node = self.tree.identify_row(event.y)
         on_node = bool(node) and bool(self.tree.item(node, "tags"))
         if on_node:
@@ -140,6 +143,8 @@ class TreePanel(ttk.Frame):
         self._lazy_load_children("")
 
     def _lazy_load_children(self, parent_path: str, parent_iid: str | None = None):
+        if self._io_blocked:
+            return
         if parent_path in self._loaded_groups:
             return
         children = self._hdf.get_children(parent_path)
@@ -218,6 +223,8 @@ class TreePanel(ttk.Frame):
         return "×".join(str(s) for s in shape)
 
     def _on_node_open(self, event):
+        if self._io_blocked:
+            return
         node = self.tree.focus()
         if not node:
             return
@@ -235,6 +242,8 @@ class TreePanel(ttk.Frame):
         self._lazy_load_children(grp_path, node)
 
     def _on_node_select(self, event):
+        if self._io_blocked:
+            return
         if self._suppress_select_events:
             return
         sel = self.tree.selection()
@@ -246,3 +255,7 @@ class TreePanel(ttk.Frame):
         ds_path = tags[0]
         if self._on_dataset_select:
             self._on_dataset_select(ds_path)
+
+    def set_io_blocked(self, blocked: bool):
+        self._io_blocked = bool(blocked)
+        self.tree.state(["disabled"] if blocked else ["!disabled"])

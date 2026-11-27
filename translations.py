@@ -459,6 +459,22 @@ Missing dependencies: {0} => 缺少依赖：{0}
 Install with: python -m pip install -r requirements.txt => 请执行安装命令：python -m pip install -r requirements.txt
 Missing dependency: tkinter => 缺少依赖：tkinter
 Reinstall Python with Tcl/Tk support enabled. => 请重新安装 Python 并启用 Tcl/Tk 支持。
+Save and Rebuild => 保存并重建
+Save As and Rebuild... => 另存为并重建…
+Save As and Rebuild => 另存为并重建
+Saving is in progress; please wait. => 正在保存，请等待任务完成。
+Wait for the current background task to finish first. => 请先等待当前后台任务完成。
+Preparing to save and rebuild... => 正在准备保存并重建…
+Replacing the destination with the verified file... => 正在使用已校验的文件替换目标文件…
+Source or destination changed during saving; the result was discarded. => 保存期间源文件或目标文件发生变化，结果已丢弃。
+Saved and rebuilt: {0} ({1} → {2}) => 已保存并重建：{0}（{1} → {2}）
+Save and rebuild failed; unsaved edits are retained. => 保存并重建失败，未保存修改已保留。
+Cannot read the HDF user block. => 无法读取 HDF 用户块。
+Writing retained objects into an empty HDF file... => 正在向空 HDF 文件逐个写入保留对象…
+Writing {0}: {1:,} bytes processed => 正在写入 {0}：已处理 {1:,} 字节
+Writing object /{0} => 正在写入对象 /{0}
+Verifying the newly written file... => 正在校验新写入的文件…
+Verifying {0}: {1:,} bytes checked => 正在校验 {0}：已检查 {1:,} 字节
 """
 
 ZH = dict(

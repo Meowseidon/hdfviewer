@@ -78,6 +78,7 @@ class TablePanel(ttk.Frame):
         self._dim_indices: list[int] = []
         self._modifications_enabled: bool = False
         self._editing_blocked: bool = False
+        self._io_blocked = False
         self._dirty: bool = False
         self._highlight_kind: str | None = None
         self._window_offsets = [0, 0]
@@ -165,6 +166,8 @@ class TablePanel(ttk.Frame):
         self.event_generate("<<GraphViewChanged>>")
 
     def show_dataset(self, ds_path: str):
+        if self._io_blocked:
+            return
         if self._hdf is None or not self._hdf.is_open:
             return
 
@@ -261,6 +264,8 @@ class TablePanel(ttk.Frame):
         self._clear_sheet_highlight()
 
     def _refresh_current_highlight(self):
+        if self._io_blocked:
+            return
         if (
             self._hdf is None
             or not self._hdf.is_open
@@ -350,6 +355,8 @@ class TablePanel(ttk.Frame):
         return (shape[0] if shape else 1, shape[1] if len(shape) > 1 else 1)
 
     def _load_scroll_buffer(self, offsets):
+        if self._io_blocked:
+            return False
         if not self._try_sync_to_cache():
             return False
         old_offsets = self._window_offsets
@@ -381,6 +388,8 @@ class TablePanel(ttk.Frame):
         return True
 
     def _set_window_start(self, axis, start):
+        if self._io_blocked:
+            return
         if not self._current_info:
             return
         size = self._current_info["shape"][axis]
@@ -405,6 +414,8 @@ class TablePanel(ttk.Frame):
             self.set_page_indices(tuple(page))
 
     def set_page_indices(self, page: tuple[int, ...]) -> bool:
+        if self._io_blocked:
+            return False
         if not self._current_info:
             return False
         shape = (self._current_info["shape"] or ())[2:]
@@ -524,6 +535,16 @@ class TablePanel(ttk.Frame):
             self._editing_blocked = bool(blocked)
             self._apply_editing_state()
 
+    def set_io_blocked(self, blocked: bool):
+        self._io_blocked = bool(blocked)
+        self.set_editing_blocked(blocked)
+        if self._current_info:
+            self._dims_frame.set_page(
+                (self._current_info["shape"] or ())[2:],
+                self.page_indices,
+                enabled=not blocked,
+            )
+
     def _apply_editing_state(self):
         info = getattr(self, "_current_info", None) or {}
         editable = (
@@ -554,6 +575,8 @@ class TablePanel(ttk.Frame):
         return True
 
     def navigate_to_index(self, ds_path: str, full_index: tuple[int, ...]) -> bool:
+        if self._io_blocked:
+            return False
         if self._hdf is None or not self._hdf.is_open:
             return False
         normalized_path = ds_path.strip("/")

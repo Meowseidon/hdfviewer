@@ -116,6 +116,10 @@ class App:
         self._statistics_thread: threading.Thread | None = None
         self._background_editing_blocked = False
         self._background_poll_id = None
+        self._save_active = False
+        self._save_queue = Queue()
+        self._save_progress = None
+        self._save_thread = None
         self._build_menu()
         subscribe(self._language_changed)
         self._build_main_area()
@@ -138,6 +142,9 @@ class App:
         file_menu.add_command(
             label=msg("Save As..."), accelerator="Ctrl+Shift+S", command=self._save_as
         )
+        file_menu.add_command(label=msg("Save and Rebuild"), command=self._save_rebuilt)
+        file_menu.add_command(label=msg("Save As and Rebuild..."), command=self._save_as_rebuilt)
+        self._file_menu = file_menu
         file_menu.add_separator()
         file_menu.add_command(label=msg("Repair / Rebuild HDF..."), command=self._show_repair)
         file_menu.add_command(
@@ -232,8 +239,11 @@ class App:
         self.table_panel.bind("<<GraphViewChanged>>", lambda _: self._graph_source_changed())
         main_pw.add(right_frame, weight=3)
 
-        self.status_label = ttk.Label(self.root, anchor="w", relief="sunken", padding=(4, 2))
-        self.status_label.pack(fill="x", side="bottom")
+        status_bar = ttk.Frame(self.root, relief="sunken")
+        status_bar.pack(fill="x", side="bottom")
+        self.status_label = ttk.Label(status_bar, anchor="w", padding=(4, 2), width=1)
+        self.status_label.pack(fill="x", side="left", expand=True)
+        self.save_progress = ttk.Progressbar(status_bar, mode="indeterminate", length=180)
 
     def _update_statistics_menu_state(self):
         if not hasattr(self, "_statistics_menu") or not hasattr(self, "table_panel"):
@@ -242,11 +252,7 @@ class App:
         has_dataset = (
             self.hdf.is_open and current_info is not None and not current_info.get("is_null")
         )
-        busy = (
-            self._search_active is not None
-            or self._search_pending is not None
-            or self._statistics_active is not None
-        )
+        busy = self._has_background_task()
         self._statistics_menu.entryconfigure(
             self._current_page_menu_index,
             state="normal"
@@ -296,6 +302,8 @@ class App:
         return self._graph_snapshot_for(path, self.table_panel.page_indices)
 
     def _graph_page_shape(self, snapshot):
+        if getattr(self, "_save_active", False):
+            raise ValueError(msg("Saving is in progress; please wait."))
         if not self.hdf.is_open or snapshot[0] != self._file_generation:
             raise ValueError(msg("The graph's source file is no longer open. Refresh the graph."))
         info = self.hdf.get_dataset_info(snapshot[1])
@@ -333,12 +341,15 @@ class App:
 
     def _has_background_task(self) -> bool:
         return (
-            self._search_active is not None
+            getattr(self, "_save_active", False)
+            or self._search_active is not None
             or self._search_pending is not None
             or self._statistics_active is not None
         )
 
     def _open_file(self, filepath: str | None = None):
+        if getattr(self, "_save_active", False):
+            return
         if self._check_dirty_before_action() == "cancel":
             return
         if filepath is None:
@@ -367,6 +378,8 @@ class App:
             messagebox.showerror(msg("Error"), msg("Failed to open file:\n{0}", e))
 
     def _on_dataset_selected(self, ds_path: str):
+        if getattr(self, "_save_active", False):
+            return
         previous_dataset = self.table_panel.current_dataset
         self.table_panel.show_dataset(ds_path)
         self._current_ds_path = self.table_panel.current_dataset
@@ -469,6 +482,8 @@ class App:
             messagebox.showerror(msg("Delete Error"), error_text(exc), parent=self.root)
 
     def _copy_object(self, path: str, object_type: str):
+        if getattr(self, "_save_active", False):
+            return
         if not self.hdf.is_open or object_type not in ("group", "dataset") or not path:
             return
         try:
@@ -750,6 +765,8 @@ class App:
                 break
 
     def _on_search_result(self, result: SearchResult):
+        if getattr(self, "_save_active", False):
+            return
         if not self.hdf.is_open:
             return
         if not self.tree_panel.select_path(result.object_path, notify=False):
@@ -789,6 +806,10 @@ class App:
         self._find_window = None
 
     def _start_find_search(self, query: str, mode: str):
+        if getattr(self, "_save_active", False):
+            if self._find_window is not None:
+                self._find_window.show_error(msg("Saving is in progress; please wait."))
+            return
         if self._find_window is None:
             return
         self._find_window.begin_search(query, mode)
@@ -1138,6 +1159,8 @@ class App:
         self._background_poll_id = None
         if self._closing:
             return
+        if getattr(self, "_save_active", False):
+            self._poll_save_events()
         for _ in range(200):
             try:
                 event = self._search_queue.get_nowait()
@@ -1196,6 +1219,8 @@ class App:
             self._background_poll_id = None
 
     def _save(self):
+        if getattr(self, "_save_active", False):
+            return
         if not self.hdf.is_open:
             return
         try:
@@ -1212,6 +1237,8 @@ class App:
             messagebox.showerror(msg("Save Error"), error_text(e))
 
     def _save_as(self):
+        if getattr(self, "_save_active", False):
+            return
         if not self.hdf.is_open:
             return
         filepath = filedialog.asksaveasfilename(
@@ -1232,7 +1259,115 @@ class App:
         except Exception as e:
             messagebox.showerror(msg("Save Error"), error_text(e))
 
+    def _save_rebuilt(self):
+        self._start_rebuilt_save()
+
+    def _save_as_rebuilt(self):
+        if not self.hdf.is_open or self._has_background_task():
+            return
+        filepath = filedialog.asksaveasfilename(
+            parent=self.root,
+            title=msg("Save As and Rebuild"),
+            defaultextension=".hdf",
+            filetypes=[(msg("HDF5 files"), "*.hdf *.h5 *.hdf5"), (msg("All files"), "*.*")],
+        )
+        if filepath:
+            self._start_rebuilt_save(filepath)
+
+    def _start_rebuilt_save(self, target_path=None):
+        if not self.hdf.is_open:
+            return
+        if self._has_background_task():
+            messagebox.showinfo(
+                msg("Save and Rebuild"),
+                msg("Wait for the current background task to finish first."),
+                parent=self.root,
+            )
+            return
+        try:
+            self.table_panel.sync_to_cache()
+        except Exception as exc:
+            messagebox.showerror(msg("Save Error"), error_text(exc), parent=self.root)
+            return
+        self._save_active = True
+        self._save_progress = msg("Preparing to save and rebuild...")
+        self._save_queue = Queue()
+        self.table_panel.set_io_blocked(True)
+        self.tree_panel.set_io_blocked(True)
+        for index in range(5):  # Open, Save, Save As and the two rebuilding commands.
+            self._file_menu.entryconfigure(index, state="disabled")
+        self.save_progress.pack(side="right", padx=6, pady=3, before=self.status_label)
+        self.save_progress.start(12)
+        self.status_label.config(text=self._save_progress)
+        self._update_statistics_menu_state()
+        self._save_thread = threading.Thread(
+            target=self._run_rebuilt_save,
+            args=(target_path,),
+            name="hdfviewer-save-rebuild",
+            daemon=False,
+        )
+        try:
+            self._save_thread.start()
+        except Exception as exc:
+            self._save_queue.put(("error", error_text(exc)))
+        self._ensure_background_poll()
+
+    def _run_rebuilt_save(self, target_path):
+        try:
+            result = self.hdf.save_rebuilt(
+                target_path, on_progress=lambda text: setattr(self, "_save_progress", text)
+            )
+            self._save_queue.put(("complete", result))
+        except Exception as exc:
+            self._save_queue.put(("error", error_text(exc)))
+
+    def _poll_save_events(self):
+        if self._save_progress is not None:
+            self.status_label.config(text=self._save_progress)
+        try:
+            kind, result = self._save_queue.get_nowait()
+        except Empty:
+            return
+        self._save_active = False
+        self._save_thread = None
+        self.save_progress.stop()
+        self.save_progress.pack_forget()
+        self.table_panel.set_io_blocked(False)
+        self.tree_panel.set_io_blocked(False)
+        for index in range(5):
+            self._file_menu.entryconfigure(index, state="normal")
+        if kind == "complete":
+            self.state.open(result["path"])
+            self.state.mark_clean()
+            self._file_generation += 1
+            if self._find_window is not None:
+                self._find_window.clear_results(msg("File changed; run a new search."))
+            if self._statistics_window is not None:
+                self._statistics_window.show_stale()
+            self.status_label.config(
+                text=msg(
+                    "Saved and rebuilt: {0} ({1} → {2})",
+                    result["path"],
+                    _format_bytes(result["before_bytes"]),
+                    _format_bytes(result["after_bytes"]),
+                )
+            )
+        else:
+            self.status_label.config(
+                text=msg("Save and rebuild failed; unsaved edits are retained.")
+            )
+            messagebox.showerror(msg("Save Error"), result, parent=self.root)
+        self._update_title()
+        self._update_statistics_menu_state()
+
     def _on_close(self):
+        if getattr(self, "_save_active", False):
+            messagebox.showinfo(
+                msg("Save and Rebuild"),
+                msg("Saving is in progress; please wait."),
+                parent=self.root,
+            )
+            return
         if self._check_dirty_before_action() == "cancel":
             return
         self._closing = True
@@ -1246,6 +1381,8 @@ class App:
             self.root.destroy()
 
     def _check_dirty_before_action(self) -> str:
+        if getattr(self, "_save_active", False):
+            return "cancel"
         try:
             self.table_panel.sync_to_cache()
         except (ValueError, TypeError, OverflowError):

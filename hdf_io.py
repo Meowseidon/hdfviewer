@@ -1,6 +1,9 @@
+import os
 import shutil
+import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from threading import RLock
 from typing import Any
 from uuid import uuid4
@@ -1200,3 +1203,64 @@ class HdfManager:
             self._file.close()
             self._file = h5py.File(target_path, "r")
             self._drop_clean_cache()
+
+    def save_rebuilt(self, target_path: str | None = None, *, on_progress=lambda _text: None):
+        """Stream the visible tree and pending edits into a new, verified HDF.
+
+        The caller must prevent edits/navigation until this operation finishes.
+        Failures before publication leave this manager and both original files intact.
+        """
+        from hdf_compact import write_rebuilt
+
+        def signature(path):
+            if not path.exists():
+                return None
+            info = path.stat()
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+        with HDF_IO_LOCK:
+            self._ensure()
+            source = Path(self._path).resolve(strict=True)
+            target = Path(target_path).resolve() if target_path else source
+            source_signature = signature(source)
+            target_signature = signature(target)
+
+        with tempfile.TemporaryDirectory(prefix=".hdfviewer-save-", dir=target.parent) as directory:
+            rebuilt = Path(directory) / "rebuilt.h5"
+            total = source_signature[2]
+            on_progress(msg("Writing retained objects into an empty HDF file..."))
+            with HDF_IO_LOCK:
+                report = write_rebuilt(self, rebuilt, on_progress)
+
+            # Durably flush the verified file before publishing it. The source
+            # read handle stays open until this short final replacement step.
+            with rebuilt.open("r+b") as stream:
+                os.fsync(stream.fileno())
+            with HDF_IO_LOCK:
+                if signature(source) != source_signature or signature(target) != target_signature:
+                    raise RuntimeError(
+                        msg(
+                            "Source or destination changed during saving; the result was discarded."
+                        )
+                    )
+                on_progress(msg("Replacing the destination with the verified file..."))
+                self._file.close()
+                try:
+                    os.replace(rebuilt, target)
+                except Exception:
+                    self._file = h5py.File(self._path, "r")
+                    raise
+                self._path = str(target)
+                self._file = h5py.File(self._path, "r")
+                self._cache.clear()
+                self._dirty.clear()
+                self._deleted.clear()
+                self._staged.clear()
+                self._renamed.clear()
+                self._staged_counter = 0
+            return {
+                "path": str(target),
+                "before_bytes": total,
+                "after_bytes": report["output_bytes"],
+                "dataset_count": report["dataset_count"],
+            }
