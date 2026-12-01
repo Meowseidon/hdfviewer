@@ -96,10 +96,10 @@ class HandoffInfoTests(unittest.TestCase):
         self.assertEqual(evidence["majority"], 2)
 
         rows = summary_rows(info, "mismatch.hdf")
-        flagged = {str(row[0]): (str(row[1]), row[2]) for row in rows if len(row) > 2}
+        flagged = {str(row[0]): (str(row[1]), row[3]) for row in rows if row[0] is not None}
         self.assertEqual(flagged["ScatterGroupMax"], ("13", "error"))
         self.assertEqual(flagged["ScatterGroupMin"], ("13", "error"))
-        self.assertNotIn("AbsorptionXS", flagged)
+        self.assertEqual(flagged["AbsorptionXS"], ("2", None))
 
     def test_sn_order_mismatch_lists_each_source(self):
         mismatch = Path(self.directory.name) / "sn_mismatch.hdf"
@@ -118,10 +118,10 @@ class HandoffInfoTests(unittest.TestCase):
         )
 
         rows = summary_rows(info, "sn_mismatch.hdf")
-        flagged = {str(row[0]): (str(row[1]), row[2]) for row in rows if len(row) > 2}
+        flagged = {str(row[0]): (str(row[1]), row[3]) for row in rows if row[0] is not None}
         self.assertEqual(flagged["DirectionNum"], ("8", "error"))
         self.assertEqual(flagged["QuadSets"], ("2", "error"))
-        self.assertNotIn("SnOrder", flagged)  # first derived order is the reference
+        self.assertEqual(flagged["SnOrder"], ("6", None))  # first derived order is the reference
 
     def test_non_handoff_file_returns_none(self):
         plain = Path(self.directory.name) / "plain.h5"
@@ -136,7 +136,7 @@ class HandoffInfoTests(unittest.TestCase):
         self.manager.open(str(self.path))
         info = self.manager.read_handoff_info()
         rows = summary_rows(info, "handoff.hdf")
-        labels = [str(label) for label, *_ in rows if label is not None]
+        by_label = {str(row[0]): row for row in rows if row[0] is not None}
         for expected in (
             "Total groups (neutron + photon):",
             "SN order:",
@@ -147,13 +147,25 @@ class HandoffInfoTests(unittest.TestCase):
             "Material count:",
             "Thread count:",
         ):
-            self.assertIn(expected, labels)
+            self.assertIn(expected, by_label)
+        # Parenthetical details are preserved as right-aligned notes.
+        self.assertEqual(str(by_label["Total groups (neutron + photon):"][2]), "(neutron 3 + photon 1)")
+        self.assertEqual(str(by_label["SN order:"][2]), "(directions 8)")
+        self.assertEqual(str(by_label["P order:"][2]), "(9 moments)")
 
     def test_summary_rows_for_missing_metadata(self):
         rows = summary_rows(None, "plain.h5")
         self.assertIn(
-            "This file has no SN handoff metadata.", [str(value) for _, value, *_ in rows]
+            "This file has no SN handoff metadata.", [str(row[1]) for row in rows]
         )
+
+    def test_sources_presence_labels(self):
+        self.manager.open(str(self.path))
+        info = self.manager.read_handoff_info()
+        rows = summary_rows(info, "handoff.hdf")
+        by_label = {str(row[0]): row for row in rows if row[0] is not None}
+        # The fixture writes exactly five /Sources datasets.
+        self.assertEqual(str(by_label["First-collision source arrays:"][1]), "Present")
 
 
 if __name__ == "__main__":

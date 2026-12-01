@@ -269,25 +269,33 @@ def _number(value) -> str:
 
 
 def summary_rows(info: dict | None, file_name: str) -> list[tuple]:
-    """Build (label, value[, style]) rows; a None label marks a heading."""
+    """Build summary rows.
+
+    A heading is ``(None, text)``. A data row is ``(label, value, note, style)``
+    where ``note`` (the right-aligned parenthetical) and ``style`` may be None.
+    """
     if info is None:
         return [
             (None, msg("This file has no SN handoff metadata.")),
-            (msg("File:"), file_name),
+            (msg("File:"), file_name, None, None),
         ]
 
-    rows: list[tuple] = [(None, msg("SN handoff summary")), (msg("File:"), file_name)]
-    rows.append((msg("Total groups (neutron + photon):"), _number(info["total_group_num"])))
-    rows.extend(_sn_order_rows(info))
+    rows: list[tuple] = [(None, msg("SN handoff summary")), (msg("File:"), file_name, None, None)]
     rows.append(
         (
-            msg("P order:"),
-            msg("unknown") if info["p_order"] is None else _number(info["p_order"]),
+            msg("Total groups (neutron + photon):"),
+            _number(info["total_group_num"]),
+            msg("(neutron {0} + photon {1})", _number(info["neu_group_num"]), _number(info["pho_group_num"])),
+            None,
         )
     )
+    rows.extend(_sn_order_rows(info))
+    p_note = None if info["p_order"] is None else msg("({0} moments)", info["p_moment_num"])
+    p_value = msg("unknown") if info["p_order"] is None else _number(info["p_order"])
+    rows.append((msg("P order:"), p_value, p_note, None))
     mesh_num = info["mesh_num"]
     rows.append(
-        (msg("Mesh cells:"), _number(mesh_num[3]) if len(mesh_num) > 3 else "?")
+        (msg("Mesh cells:"), _number(mesh_num[3]) if len(mesh_num) > 3 else "?", None, None)
     )
     bounds = info["bounds"]
     if bounds is not None:
@@ -297,22 +305,25 @@ def summary_rows(info: dict | None, file_name: str) -> list[tuple]:
                 f"x[{bounds['xmin']:g}, {bounds['xmax']:g}]  "
                 f"y[{bounds['ymin']:g}, {bounds['ymax']:g}]  "
                 f"z[{bounds['zmin']:g}, {bounds['zmax']:g}]",
+                None,
+                None,
             )
         )
     rows.append(
         (
             msg("First-collision source switch (FCMethod):"),
             msg("Enabled") if info["fc_enabled"] else msg("Disabled"),
+            None,
+            None,
         )
     )
+    sources = info["sources_datasets"]
     rows.append(
         (
             msg("First-collision source arrays:"),
-            msg(
-                "{0} datasets under /Sources ({1})",
-                len(info["sources_datasets"]),
-                ", ".join(info["sources_datasets"]) or msg("none"),
-            ),
+            _sources_value(len(sources)),
+            ", ".join(sources) or None,
+            None,
         )
     )
     rows.extend(_material_rows(info["material_evidence"]))
@@ -320,38 +331,55 @@ def summary_rows(info: dict | None, file_name: str) -> list[tuple]:
         dims = ", ".join(str(value) for value in info["processor_num"])
         if info["thread_count"] is not None:
             rows.append(
-                (msg("Thread count:"), msg("{0}  ({1})", _number(info["thread_count"]), dims))
+                (
+                    msg("Thread count:"),
+                    _number(info["thread_count"]),
+                    msg("({0})", dims),
+                    None,
+                )
             )
         else:
-            rows.append((msg("Thread count:"), msg("unknown ({0})", dims)))
+            rows.append((msg("Thread count:"), msg("unknown"), msg("({0})", dims), None))
     return rows
+
+
+def _sources_value(count: int):
+    """Map the number of /Sources datasets to its presence label or the raw count."""
+    if count == 5:
+        return msg("Present")
+    if count == 2:
+        return msg("Absent")
+    return _number(count)
 
 
 def _sn_order_rows(info: dict) -> list[tuple]:
     """One row when SnOrder, DirectionNum and QuadSets agree, else each source."""
     if info["sn_order_consistent"]:
-        return [(msg("SN order:"), _number(info["sn_order"]))]
-    rows: list[tuple] = [(msg("SN order:"), msg("inconsistent"))]
+        return [
+            (
+                msg("SN order:"),
+                _number(info["sn_order"]),
+                msg("(directions {0})", info["direction_num"]),
+                None,
+            )
+        ]
+    rows: list[tuple] = [(msg("SN order:"), msg("inconsistent"), None, None)]
     for name, order in info["sn_order_sources"]:
         value = msg("unknown") if order is None else _number(order)
-        if order == info["sn_order"]:
-            rows.append((name, value))
-        else:
-            rows.append((name, value, "error"))
+        style = None if order == info["sn_order"] else "error"
+        rows.append((name, value, None, style))
     return rows
 
 
 def _material_rows(evidence: dict) -> list[tuple]:
     entries = evidence["entries"]
     if not entries:
-        return [(msg("Material count:"), msg("unknown"))]
+        return [(msg("Material count:"), msg("unknown"), None, None)]
     if evidence["agrees"]:
-        return [(msg("Material count:"), _number(entries[0]["count"]))]
+        return [(msg("Material count:"), _number(entries[0]["count"]), None, None)]
     majority = evidence["majority"]
-    rows: list[tuple] = [(msg("Material count:"), _number(majority))]
+    rows: list[tuple] = [(msg("Material count:"), _number(majority), None, None)]
     for entry in entries:
-        if entry["count"] == majority:
-            rows.append((entry["path"], _number(entry["count"])))
-        else:
-            rows.append((entry["path"], _number(entry["count"]), "error"))
+        style = None if entry["count"] == majority else "error"
+        rows.append((entry["path"], _number(entry["count"]), None, style))
     return rows
