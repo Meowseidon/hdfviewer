@@ -10,8 +10,24 @@ import h5py
 import numpy as np
 from crud_support import CrudFixture
 
+from hdf_compact import _chunks
 from hdf_io import HdfManager
 from i18n import set_language
+
+
+def create_nullterm_string_file(path):
+    """Write full-width S1 values through a NULLTERM type, like old writers."""
+    with h5py.File(path, "w") as f:
+        type_id = h5py.h5t.py_create(np.dtype("S1"))
+        type_id.set_strpad(h5py.h5t.STR_NULLTERM)
+        space = h5py.h5s.create_simple((1, 3), (1, 3))
+        dataset = h5py.Dataset(h5py.h5d.create(f.id, b"FCMethod", type_id, space))
+        dataset.id.write(
+            h5py.h5s.ALL,
+            h5py.h5s.ALL,
+            np.array([[b"y", b"e", b"s"]], dtype="S1"),
+            mtype=type_id,
+        )
 
 
 class RebuiltSaveTests(unittest.TestCase):
@@ -264,6 +280,54 @@ class RebuiltSaveTests(unittest.TestCase):
             self.manager.save_rebuilt()
         self.assertEqual(self.digest(self.source), original)
         self.assertTrue(self.manager.has_dirty_data)
+
+    def test_nullterm_fixed_string_values_survive_rebuild(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "strings.h5"
+            target = Path(folder) / "strings.rebuilt.h5"
+            create_nullterm_string_file(source)
+            manager = HdfManager()
+            manager.open(str(source))
+            try:
+                manager.save_rebuilt(str(target))
+            finally:
+                manager.close()
+            with h5py.File(target, "r") as f:
+                dataset = f["FCMethod"]
+                np.testing.assert_array_equal(
+                    dataset[...], np.array([[b"y", b"e", b"s"]], dtype="S1")
+                )
+                self.assertEqual(dataset.id.get_type().get_strpad(), h5py.h5t.STR_NULLPAD)
+
+    def test_plain_save_preserves_nullterm_fixed_string_values(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "strings.h5"
+            create_nullterm_string_file(source)
+            manager = HdfManager()
+            manager.open(str(source))
+            try:
+                manager.write_cell("FCMethod", 0, 1, b"X")
+                manager.save()
+            finally:
+                manager.close()
+            with h5py.File(source, "r") as f:
+                np.testing.assert_array_equal(
+                    f["FCMethod"][...], np.array([[b"y", b"X", b"s"]], dtype="S1")
+                )
+
+    def test_chunk_iteration_matches_indexed_lookup_and_fallback(self):
+        with h5py.File(self.source, "r") as f:
+            dataset = f["keep/data"]
+            enumerated = sorted(_chunks(dataset))
+            indexed = []
+            for index in range(dataset.id.get_num_chunks()):
+                chunk = dataset.id.get_chunk_info(index)
+                indexed.append((chunk.chunk_offset, chunk.size))
+            self.assertTrue(indexed)
+            self.assertEqual(enumerated, sorted(indexed))
+            with patch("hdf_compact.MAX_ENUMERATED_CHUNKS", 0):
+                fallback = sorted(_chunks(dataset))
+            self.assertEqual(fallback, sorted(indexed))
 
     def test_destination_changed_during_work_is_not_overwritten(self):
         self.target.write_bytes(b"old destination")
