@@ -11,13 +11,9 @@ from __future__ import annotations
 
 from i18n import render, subscribe
 from localized_ui import tk, ttk
+from theme import palette, subscribe_theme
 
 VALUE_MIN_WIDTH = 60
-STRIPE_EVEN = "#ffffff"
-STRIPE_ODD = "#f2f4f7"
-TEXT_FOREGROUND = "#1f2937"
-ERROR_FOREGROUND = "#c0392b"
-HINT_FOREGROUND = "#6b7280"
 INDENT = "    "
 
 
@@ -27,7 +23,8 @@ class InfoView(ttk.Frame):
         self._rows: list[tuple] = []
         self._hint = None
 
-        self._canvas = tk.Canvas(self, highlightthickness=0, bg=STRIPE_EVEN)
+        colors = palette()
+        self._canvas = tk.Canvas(self, highlightthickness=0, bg=colors.surface)
         scrollbar = ttk.Scrollbar(self, orient="vertical", command=self._canvas.yview)
         self._canvas.configure(yscrollcommand=scrollbar.set)
         self._canvas.grid(row=0, column=0, sticky="nsew")
@@ -35,7 +32,7 @@ class InfoView(ttk.Frame):
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
-        self._inner = tk.Frame(self._canvas, bg=STRIPE_EVEN)
+        self._inner = tk.Frame(self._canvas, bg=colors.surface)
         self._inner.grid_columnconfigure(0, weight=0)
         self._inner.grid_columnconfigure(1, weight=1, minsize=VALUE_MIN_WIDTH)
         self._inner.grid_columnconfigure(2, weight=0)
@@ -45,6 +42,7 @@ class InfoView(ttk.Frame):
         self._bind_wheel(self._canvas)
         self._bind_wheel(self._inner)
         subscribe(self._language_changed)
+        subscribe_theme(self._theme_changed)
 
     def _resize_inner(self, event):
         self._canvas.itemconfigure(self._window, width=event.width)
@@ -62,6 +60,13 @@ class InfoView(ttk.Frame):
 
     def _language_changed(self):
         if self.winfo_exists():
+            self._render()
+
+    def _theme_changed(self):
+        if self.winfo_exists():
+            colors = palette()
+            self._canvas.configure(bg=colors.surface)
+            self._inner.configure(bg=colors.surface)
             self._render()
 
     def set_content(self, rows, hint=None):
@@ -96,9 +101,7 @@ class InfoView(ttk.Frame):
         if font is not None:
             widget.configure(font=font)
         if columnspan > 1:
-            widget.grid(
-                row=row, column=column, columnspan=columnspan, sticky="ew", pady=grid_pady
-            )
+            widget.grid(row=row, column=column, columnspan=columnspan, sticky="ew", pady=grid_pady)
         else:
             widget.grid(row=row, column=column, sticky="nsew", pady=grid_pady)
         self._bind_wheel(widget)
@@ -108,6 +111,7 @@ class InfoView(ttk.Frame):
         for widget in self._inner.winfo_children():
             widget.destroy()
 
+        colors = palette()
         row = 0
         stripe = 0
         for entry in self._rows:
@@ -116,8 +120,8 @@ class InfoView(ttk.Frame):
                     row,
                     0,
                     render(entry[1]),
-                    bg=STRIPE_EVEN,
-                    fg=TEXT_FOREGROUND,
+                    bg=colors.surface,
+                    fg=colors.foreground,
                     padx=8,
                     columnspan=3,
                     grid_pady=(10 if row else 6, 6),
@@ -126,13 +130,14 @@ class InfoView(ttk.Frame):
                 row += 1
                 continue
 
-            bg = STRIPE_ODD if stripe % 2 else STRIPE_EVEN
+            bg = colors.stripe_alt if stripe % 2 else colors.surface
             style = entry[3] if len(entry) > 3 else None
-            fg = ERROR_FOREGROUND if style == "error" else TEXT_FOREGROUND
+            fg = colors.error if style == "error" else colors.foreground
             indent = bool(entry[4]) if len(entry) > 4 else False
 
-            self._label(row, 0, INDENT + render(entry[0]) if indent else render(entry[0]),
-                        bg=bg, fg=fg)
+            self._label(
+                row, 0, INDENT + render(entry[0]) if indent else render(entry[0]), bg=bg, fg=fg
+            )
             self._label(row, 1, render(entry[1]), bg=bg, fg=fg)
             note = entry[2] if len(entry) > 2 else None
             self._label(
@@ -152,8 +157,8 @@ class InfoView(ttk.Frame):
                 row,
                 0,
                 render(self._hint),
-                bg=STRIPE_EVEN,
-                fg=HINT_FOREGROUND,
+                bg=colors.surface,
+                fg=colors.muted,
                 padx=8,
                 columnspan=3,
                 grid_pady=(16, 4),

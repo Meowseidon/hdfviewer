@@ -14,7 +14,24 @@ from tkinter import simpledialog as _simpledialog
 from tkinter import ttk as _ttk
 
 from i18n import Message, msg, render, subscribe
+from theme import apply_window_theme, palette, subscribe_theme
 from translations import ZH
+
+
+class ThemeMixin:
+    """Repaint a window frame when light/dark appearance changes."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        apply_window_theme(self)
+        subscribe_theme(self._theme_changed)
+
+    def _theme_changed(self):
+        try:
+            if self.winfo_exists():
+                apply_window_theme(self)
+        except _tk.TclError:
+            pass
 
 
 class TextMixin:
@@ -57,7 +74,7 @@ class TitleMixin:
             super().title(render(self._title_source))
 
 
-class Toplevel(TitleMixin, _tk.Toplevel):
+class Toplevel(ThemeMixin, TitleMixin, _tk.Toplevel):
     pass
 
 
@@ -65,7 +82,29 @@ class Menu(_tk.Menu):
     def __init__(self, *args, **kwargs):
         self._labels = {}
         super().__init__(*args, **kwargs)
+        self._apply_theme()
         subscribe(self._language_changed)
+        subscribe_theme(self._theme_changed)
+
+    def _apply_theme(self):
+        if self.winfo_exists():
+            colors = palette()
+            super().configure(
+                background=colors.surface,
+                foreground=colors.foreground,
+                activebackground=colors.selection_bg,
+                activeforeground=colors.selection_fg,
+                selectcolor=colors.surface_alt,
+                activeborderwidth=0,
+                borderwidth=0,
+                relief="flat",
+            )
+
+    def _theme_changed(self):
+        try:
+            self._apply_theme()
+        except _tk.TclError:
+            pass
 
     def add(self, itemType, cnf=None, **kwargs):
         options = {**(cnf or {}), **kwargs}
@@ -181,7 +220,28 @@ class Text(_tk.Text):
     def __init__(self, *args, **kwargs):
         self._content_source = None
         super().__init__(*args, **kwargs)
+        self._apply_theme()
         subscribe(self._language_changed)
+        subscribe_theme(self._theme_changed)
+
+    def _apply_theme(self):
+        if self.winfo_exists():
+            colors = palette()
+            super().configure(
+                background=colors.surface,
+                foreground=colors.foreground,
+                insertbackground=colors.foreground,
+                selectbackground=colors.selection_bg,
+                selectforeground=colors.selection_fg,
+                highlightbackground=colors.border,
+                highlightcolor=colors.accent,
+            )
+
+    def _theme_changed(self):
+        try:
+            self._apply_theme()
+        except _tk.TclError:
+            pass
 
     def insert(self, index, chars, *args):
         if isinstance(chars, Message):
@@ -203,11 +263,62 @@ class Text(_tk.Text):
             self.yview_moveto(position[0])
 
 
+class Menubutton(TextMixin, _tk.Menubutton):
+    """A flat, themed menu-bar button without the popup arrow."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("indicatoron", False)
+        kwargs.setdefault("relief", "flat")
+        kwargs.setdefault("borderwidth", 0)
+        kwargs.setdefault("highlightthickness", 0)
+        kwargs.setdefault("padx", 8)
+        kwargs.setdefault("pady", 3)
+        super().__init__(*args, **kwargs)
+        self._apply_theme()
+        subscribe_theme(self._theme_changed)
+
+    def _apply_theme(self):
+        if self.winfo_exists():
+            colors = palette()
+            super().configure(
+                background=colors.window,
+                foreground=colors.foreground,
+                activebackground=colors.selection_bg,
+                activeforeground=colors.selection_fg,
+            )
+
+    def _theme_changed(self):
+        try:
+            self._apply_theme()
+        except _tk.TclError:
+            pass
+
+
 class Listbox(_tk.Listbox):
     def __init__(self, *args, **kwargs):
         self._sources = []
         super().__init__(*args, **kwargs)
+        self._apply_theme()
         subscribe(self._language_changed)
+        subscribe_theme(self._theme_changed)
+
+    def _apply_theme(self):
+        if self.winfo_exists():
+            colors = palette()
+            super().configure(
+                background=colors.surface,
+                foreground=colors.foreground,
+                selectbackground=colors.selection_bg,
+                selectforeground=colors.selection_fg,
+                highlightbackground=colors.border,
+                highlightcolor=colors.accent,
+            )
+
+    def _theme_changed(self):
+        try:
+            self._apply_theme()
+        except _tk.TclError:
+            pass
 
     def insert(self, index, *elements):
         offset = len(self._sources) if index == "end" else int(index)
@@ -245,9 +356,11 @@ class _Namespace:
         return getattr(self._module, name)
 
 
-tk = _Namespace(_tk, Toplevel=Toplevel, Menu=Menu, Text=Text, Listbox=Listbox)
+tk = _Namespace(
+    _tk, Toplevel=Toplevel, Menu=Menu, Text=Text, Listbox=Listbox, Menubutton=Menubutton
+)
 ttk = _Namespace(_ttk, Treeview=Treeview, Combobox=Combobox)
-for _name in ("Label", "Button", "Checkbutton", "Radiobutton", "LabelFrame"):
+for _name in ("Label", "Button", "Checkbutton", "Radiobutton", "LabelFrame", "Menubutton"):
     setattr(ttk, _name, type(_name, (TextMixin, getattr(_ttk, _name)), {}))
 
 
@@ -274,7 +387,7 @@ class _DialogProxy:
         return show
 
 
-class _StringDialog(TitleMixin, _simpledialog.Dialog):
+class _StringDialog(ThemeMixin, TitleMixin, _simpledialog.Dialog):
     def __init__(self, title, prompt, *, parent=None, initialvalue=None, show=None):
         self.prompt = prompt
         self.initialvalue = initialvalue
@@ -311,7 +424,7 @@ class _StringDialogProxy(_DialogProxy):
         return _StringDialog(title, prompt, **kwargs).result
 
 
-class _MessageDialog(TitleMixin, _simpledialog.Dialog):
+class _MessageDialog(ThemeMixin, TitleMixin, _simpledialog.Dialog):
     def __init__(self, title, message, *, parent, choices, default, detail="", icon=None):
         self.message_source = message
         self.detail = detail

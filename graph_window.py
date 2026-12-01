@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import threading
+import tkinter as _tk
 from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
@@ -12,6 +13,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from matplotlib.cm import ScalarMappable
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch
+from PIL import Image, ImageTk
 
 from graph_rendering import (
     PRESETS,
@@ -26,6 +28,7 @@ from i18n import error_text, join_text, msg, render, subscribe
 from image_clipboard import copy_png
 from localized_ui import colorchooser, filedialog, messagebox, tk, ttk
 from page_controls import PageControls
+from theme import palette, subscribe_theme
 
 
 class GraphToolbar(NavigationToolbar2Tk):
@@ -35,6 +38,7 @@ class GraphToolbar(NavigationToolbar2Tk):
         self._tip_window = None
         self._tip_id = None
         self._message_source = ""
+        self._icon_cache = {}
         super().__init__(*args, **kwargs)
         for name, tooltip, _, _ in self.toolitems:
             if name is not None:
@@ -44,6 +48,55 @@ class GraphToolbar(NavigationToolbar2Tk):
                 button.bind("<ButtonPress>", lambda _: self._hide_tip(), add="+")
         self._language_changed()
         subscribe(self._language_changed)
+        self._apply_theme()
+        subscribe_theme(self._theme_changed)
+
+    def _apply_theme(self):
+        colors = palette()
+        self.configure(background=colors.window)
+        for button in self._buttons.values():
+            options = {
+                "background": colors.window,
+                "foreground": colors.foreground,
+                "activebackground": colors.selection_bg,
+                "activeforeground": colors.selection_fg,
+                "highlightbackground": colors.window,
+                "highlightcolor": colors.accent,
+            }
+            if isinstance(button, _tk.Checkbutton):
+                options["selectcolor"] = colors.surface_alt
+            button.configure(**options)
+            image_file = getattr(button, "_image_file", None)
+            if image_file:
+                button.configure(image=self._icon(image_file))
+        for child in self.winfo_children():
+            if isinstance(child, _tk.Label):
+                child.configure(background=colors.window, foreground=colors.foreground)
+            elif isinstance(child, _tk.Frame):
+                child.configure(background=colors.border)
+
+    def _theme_changed(self):
+        try:
+            if self.winfo_exists():
+                self._apply_theme()
+        except _tk.TclError:
+            pass
+
+    def _icon(self, path):
+        dark = palette().dark
+        key = (path, dark)
+        image = self._icon_cache.get(key)
+        if image is not None:
+            return image
+        if dark:
+            with Image.open(path) as source:
+                pixels = np.asarray(source.convert("RGBA"), dtype=np.uint8).copy()
+            pixels[..., :3] = 255 - pixels[..., :3]
+            image = ImageTk.PhotoImage(Image.fromarray(pixels), master=self)
+        else:
+            image = tk.PhotoImage(master=self, file=path)
+        self._icon_cache[key] = image
+        return image
 
     def _schedule_tip(self, button, text):
         self._hide_tip()
@@ -253,6 +306,41 @@ class GraphWindow:
         self._set_ready(False)
         self.refresh()
         subscribe(self._language_changed)
+        subscribe_theme(self._theme_changed)
+
+    def _theme_changed(self):
+        if self._closed or not self.window.winfo_exists():
+            return
+        self._apply_plot_theme()
+        self.canvas.draw_idle()
+
+    def _apply_plot_theme(self):
+        colors = palette()
+        self.figure.set_facecolor(colors.surface)
+        self.figure.set_edgecolor(colors.surface)
+        self.canvas.get_tk_widget().configure(background=colors.surface)
+        for axes in self.figure.axes:
+            axes.set_facecolor(colors.surface)
+            axes.tick_params(axis="both", colors=colors.foreground, labelcolor=colors.foreground)
+            axes.xaxis.label.set_color(colors.foreground)
+            axes.yaxis.label.set_color(colors.foreground)
+            axes.title.set_color(colors.foreground)
+            for line in axes.lines:
+                line.set_color(colors.graph_line)
+            for spine in axes.spines.values():
+                spine.set_color(colors.border)
+        if self.figure._suptitle is not None:
+            self.figure._suptitle.set_color(colors.muted)
+        legends = list(getattr(self.figure, "legends", ()))
+        legacy = getattr(self.figure, "legend_", None)
+        if legacy is not None and legacy not in legends:
+            legends.append(legacy)
+        for legend in legends:
+            frame = legend.get_frame()
+            frame.set_facecolor(colors.surface)
+            frame.set_edgecolor(colors.border)
+            for text in legend.get_texts():
+                text.set_color(colors.foreground)
 
     def _plot_text(self, artist, source):
         self._plot_texts.append((artist, source))
@@ -512,6 +600,7 @@ class GraphWindow:
             self._pending = None
             self._set_ready(False)
             self.figure.clear()
+            self._apply_plot_theme()
             self.canvas.draw_idle()
             self.header.configure(text=msg("No plottable current view"))
             self._update_page_controls()
@@ -592,10 +681,11 @@ class GraphWindow:
         self.axes.imshow(rgba, origin="upper", interpolation="nearest", aspect="equal")
         # Reference lines span the axes but must not expand the matrix bounds.
         self.axes.set_autoscale_on(False)
+        line_color = palette().graph_line
         for x in job[7]:
-            self.axes.axvline(x, color="#374151", linestyle="--", linewidth=1, zorder=3)
+            self.axes.axvline(x, color=line_color, linestyle="--", linewidth=1, zorder=3)
         for y in job[8]:
-            self.axes.axhline(y, color="#374151", linestyle="--", linewidth=1, zorder=3)
+            self.axes.axhline(y, color=line_color, linestyle="--", linewidth=1, zorder=3)
         self._plot_text(
             self.axes.xaxis.label,
             msg("Row index (axis 0)") if transpose else msg("Column index (axis 1)"),
@@ -642,6 +732,7 @@ class GraphWindow:
         self._plot_text(self.figure.suptitle("", fontsize=8), msg("{0}\n{1}", snapshot[4], counts))
         self.rendered_snapshot = snapshot
         self.rendered_transpose = transpose
+        self._apply_plot_theme()
         self.toolbar.update()
         self.canvas.draw()
         self.status.configure(text=counts)
@@ -672,7 +763,13 @@ class GraphWindow:
         if not self._ready:
             raise ValueError(msg("Wait for a valid graph before copying or exporting."))
         output = io.BytesIO()
-        self.figure.savefig(output, format="png", dpi=200, facecolor="white", bbox_inches="tight")
+        self.figure.savefig(
+            output,
+            format="png",
+            dpi=200,
+            facecolor=self.figure.get_facecolor(),
+            bbox_inches="tight",
+        )
         return output.getvalue()
 
     def copy_image(self):
@@ -702,7 +799,9 @@ class GraphWindow:
             try:
                 if Path(filename).suffix.lower() not in (".png", ".svg", ".pdf"):
                     raise ValueError(msg("Choose PNG, SVG or PDF."))
-                self.figure.savefig(filename, dpi=200, facecolor="white", bbox_inches="tight")
+                self.figure.savefig(
+                    filename, dpi=200, facecolor=self.figure.get_facecolor(), bbox_inches="tight"
+                )
                 self.status.configure(text=msg("Exported: {0}", filename))
             except Exception as exc:
                 messagebox.showerror(msg("Export graph"), error_text(exc), parent=self.window)

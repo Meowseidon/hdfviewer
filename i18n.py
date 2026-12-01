@@ -29,14 +29,38 @@ def get_language():
     return _language
 
 
-def load_language():
+def load_settings() -> dict:
+    """Read the shared preference file; missing or corrupt data means empty."""
     try:
         value = json.loads(settings_path().read_text(encoding="utf-8"))
-        language = (
-            value.get("language", DEFAULT_LANGUAGE) if isinstance(value, dict) else DEFAULT_LANGUAGE
-        )
     except (OSError, ValueError):
-        language = DEFAULT_LANGUAGE
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def save_settings(settings: dict):
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix="settings-",
+            suffix=".tmp",
+            delete=False,
+        ) as output:
+            temporary = Path(output.name)
+            json.dump(settings, output, ensure_ascii=False, indent=2)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def load_language():
+    language = load_settings().get("language", DEFAULT_LANGUAGE)
     set_language(language if language in LANGUAGES else DEFAULT_LANGUAGE, persist=False)
 
 
@@ -45,31 +69,9 @@ def set_language(language, *, persist=False):
     if language not in LANGUAGES:
         raise ValueError(f"Unsupported language: {language}")
     if persist:
-        path = settings_path()
-        try:
-            settings = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            settings = {}
-        if not isinstance(settings, dict):
-            settings = {}
+        settings = load_settings()
         settings["language"] = language
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=path.parent,
-                prefix="settings-",
-                suffix=".tmp",
-                delete=False,
-            ) as output:
-                temporary = Path(output.name)
-                json.dump(settings, output, ensure_ascii=False, indent=2)
-            temporary.replace(path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        save_settings(settings)
     if language == _language:
         return
     _language = language

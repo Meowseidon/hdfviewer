@@ -10,6 +10,7 @@ from tkinterdnd2 import TkinterDnD
 
 import clipboard_transport
 import system_clipboard
+import theme
 from association_window import AssociationWindow
 from dataset_statistics import StatisticsCancelled, compute_statistics, validate_statistics_dtype
 from edit_state import EditState
@@ -86,6 +87,7 @@ class ViewerRoot(TitleMixin, TkinterDnD.Tk):
 class App:
     def __init__(self):
         self.root = ViewerRoot()
+        theme.init(self.root)
         self.root.title(msg("HDF Viewer/Editor"))
         self.root.geometry("1200x750")
         self.root.minsize(800, 500)
@@ -124,6 +126,7 @@ class App:
         self._save_thread = None
         self._build_menu()
         subscribe(self._language_changed)
+        theme.subscribe_theme(self._theme_changed)
         self._build_main_area()
         self._show_initial_summary()
         self._update_statistics_menu_state()
@@ -138,7 +141,11 @@ class App:
         self.root.dnd_bind("<<Drop>>", self._on_file_drop)
 
     def _build_menu(self):
-        menubar = tk.Menu(self.root)
+        # Windows cannot recolour Tk's native menu bar, so the bar is drawn
+        # with ttk widgets while the popup menus stay standard tk.Menu.
+        menubar = ttk.Frame(self.root, style="MenuBar.TFrame", padding=(4, 1))
+        menubar.pack(fill="x", side="top")
+        ttk.Separator(self.root, orient="horizontal").pack(fill="x", side="top")
         file_menu = tk.Menu(menubar, tearoff=False)
         file_menu.add_command(label=msg("Open"), accelerator="Ctrl+O", command=self._open_file)
         file_menu.add_command(label=msg("Save"), accelerator="Ctrl+S", command=self._save)
@@ -155,11 +162,11 @@ class App:
         )
         file_menu.add_separator()
         file_menu.add_command(label=msg("Exit"), accelerator="Alt+F4", command=self._on_close)
-        menubar.add_cascade(label=msg("File"), menu=file_menu)
+        self._add_menu_button(menubar, msg("File"), file_menu)
 
         search_menu = tk.Menu(menubar, tearoff=False)
         search_menu.add_command(label=msg("Find..."), command=self._show_find)
-        menubar.add_cascade(label=msg("Search"), menu=search_menu)
+        self._add_menu_button(menubar, msg("Search"), search_menu)
 
         self._statistics_menu = tk.Menu(menubar, tearoff=False)
         self._statistics_menu.add_command(
@@ -174,7 +181,7 @@ class App:
         self._statistics_menu.add_separator()
         self._statistics_menu.add_command(label=msg("Graph..."), command=self._show_graph)
         self._graph_menu_index = self._statistics_menu.index("end")
-        menubar.add_cascade(label=msg("Statistics"), menu=self._statistics_menu)
+        self._add_menu_button(menubar, msg("Statistics"), self._statistics_menu)
         language_menu = tk.Menu(menubar, tearoff=False)
         self._language_var = tk.StringVar(self.root, value=get_language())
         for label, language in (("简体中文", "zh_CN"), ("English", "en")):
@@ -184,8 +191,26 @@ class App:
                 value=language,
                 command=lambda code=language: self._change_language(code),
             )
-        menubar.add_cascade(label=msg("Language"), menu=language_menu)
-        self.root.config(menu=menubar)
+        self._add_menu_button(menubar, msg("Language"), language_menu)
+        appearance_menu = tk.Menu(menubar, tearoff=False)
+        self._theme_var = tk.StringVar(self.root, value=theme.get_mode())
+        for label, mode in (
+            ("Follow System", "system"),
+            ("Light", "light"),
+            ("Dark", "dark"),
+        ):
+            appearance_menu.add_radiobutton(
+                label=label,
+                variable=self._theme_var,
+                value=mode,
+                command=lambda value=mode: self._change_theme(value),
+            )
+        self._add_menu_button(menubar, msg("Appearance"), appearance_menu)
+
+    def _add_menu_button(self, menubar, label, menu):
+        button = tk.Menubutton(menubar, text=label, menu=menu)
+        button.pack(side="left")
+        return button
 
     def _change_language(self, language):
         try:
@@ -203,6 +228,24 @@ class App:
     def _language_changed(self):
         if self.root.winfo_exists():
             self._language_var.set(get_language())
+
+    def _change_theme(self, mode):
+        try:
+            theme.set_mode(mode, persist=True)
+        except OSError as exc:
+            theme.set_mode(mode)
+            messagebox.showerror(
+                msg("Appearance"),
+                msg(
+                    "Appearance changed, but the preference could not be saved:\n{0}",
+                    error_text(exc),
+                ),
+                parent=self.root,
+            )
+
+    def _theme_changed(self):
+        if self.root.winfo_exists() and hasattr(self, "_theme_var"):
+            self._theme_var.set(theme.get_mode())
 
     def _show_association(self):
         try:

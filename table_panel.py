@@ -10,6 +10,7 @@ from i18n import error_text, msg, render, subscribe
 from info_view import InfoView
 from localized_ui import messagebox, ttk
 from page_controls import PageControls
+from theme import apply_to_sheet, palette, subscribe_theme
 from virtual_scroll import VirtualScroll
 
 EDITING_BLOCK_BINDINGS = (
@@ -29,8 +30,6 @@ EDITING_BLOCK_BINDINGS = (
     "row_drag_and_drop",
 )
 
-HIGHLIGHT_BACKGROUND = "#fff0a6"
-HIGHLIGHT_FOREGROUND = "#1f2937"
 TABLE_WINDOW_ROWS = 1000
 TABLE_WINDOW_COLUMNS = 100
 
@@ -90,6 +89,7 @@ class TablePanel(ttk.Frame):
         }
         self._language_changed()
         subscribe(self._language_changed)
+        subscribe_theme(self._theme_changed)
 
     def _language_changed(self):
         if self.winfo_exists():
@@ -97,6 +97,17 @@ class TablePanel(ttk.Frame):
                 redraw=False, **{key: render(value) for key, value in self._menu_labels.items()}
             )
             self._sheet.MT.create_rc_menus()
+
+    def _theme_changed(self):
+        if not self.winfo_exists():
+            return
+        apply_to_sheet(self._sheet)
+        if self._highlight_kind is None:
+            self._clear_sheet_highlight(redraw=False)
+        else:
+            self._refresh_current_highlight()
+        self._sheet.redraw()
+        self._update_status()
 
     def _build_ui(self):
         self._info_bar = ttk.Label(self, anchor="w", padding=(6, 2))
@@ -122,8 +133,10 @@ class TablePanel(ttk.Frame):
             header_height="3",
             default_column_width=100,
             align="center",
-            theme="light_blue",
+            theme=palette().sheet_theme,
         )
+        if palette().dark:
+            apply_to_sheet(self._sheet)
         self._sheet.enable_bindings("all")
         self._sheet.bind("<<SheetModified>>", self._on_sheet_modified)
         self._sheet.extra_bindings("begin_delete_columns", self._prepare_column_deletion)
@@ -351,10 +364,11 @@ class TablePanel(ttk.Frame):
             return
         cells = table_cells_for_statistics(data, self._highlight_kind)
         if cells:
+            colors = palette()
             self._sheet.highlight_cells(
                 cells=cells,
-                bg=HIGHLIGHT_BACKGROUND,
-                fg=HIGHLIGHT_FOREGROUND,
+                bg=colors.highlight_bg,
+                fg=colors.highlight_fg,
             )
 
     def _clear_dim_controls(self):
@@ -759,7 +773,7 @@ class TablePanel(ttk.Frame):
             status += msg("  |  slice: {0}", self._dim_indices)
         if self._dirty:
             status += msg("  [modified]")
-            self._status_bar.config(text=status, foreground="red")
+            self._status_bar.config(text=status, foreground=palette().error)
         else:
             self._status_bar.config(text=status, foreground="")
 
