@@ -322,7 +322,7 @@ def summary_rows(info: dict | None, file_name: str) -> list[tuple]:
         (
             msg("First-collision source arrays:"),
             _sources_value(len(sources)),
-            ", ".join(sources) or None,
+            None,
             None,
         )
     )
