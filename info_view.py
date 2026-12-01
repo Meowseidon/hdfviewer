@@ -25,10 +25,11 @@ class InfoView(ttk.Frame):
 
         colors = palette()
         self._canvas = tk.Canvas(self, highlightthickness=0, bg=colors.surface)
-        scrollbar = ttk.Scrollbar(self, orient="vertical", command=self._canvas.yview)
-        self._canvas.configure(yscrollcommand=scrollbar.set)
+        self._scrollbar = ttk.Scrollbar(self, orient="vertical", command=self._canvas.yview)
+        self._canvas.configure(yscrollcommand=self._scrollbar.set)
         self._canvas.grid(row=0, column=0, sticky="nsew")
-        scrollbar.grid(row=0, column=1, sticky="ns")
+        self._scrollbar.grid(row=0, column=1, sticky="ns")
+        self._scrollbar_visible = True
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
@@ -50,6 +51,21 @@ class InfoView(ttk.Frame):
 
     def _update_scrollregion(self, _event=None):
         self._canvas.configure(scrollregion=self._canvas.bbox("all"))
+        self._sync_scrollbar()
+
+    def _sync_scrollbar(self):
+        bounds = self._canvas.bbox("all")
+        if bounds is None:
+            return
+        needed = (bounds[3] - bounds[1]) > self._canvas.winfo_height()
+        if needed == self._scrollbar_visible:
+            return
+        self._scrollbar_visible = needed
+        if needed:
+            self._scrollbar.grid()
+        else:
+            self._scrollbar.grid_remove()
+            self._canvas.yview_moveto(0)
 
     def _bind_wheel(self, widget):
         widget.bind("<MouseWheel>", self._on_mousewheel, add="+")

@@ -169,6 +169,7 @@ class TablePanel(ttk.Frame):
             hint = msg("Select a Dataset in the HDF structure to view its data.")
         self._info_view.set_content(rows, hint)
         if not self._info_visible:
+            self._virtual_scroll.set_visible(False)
             self._sheet.grid_remove()
             self._info_view.grid(row=0, column=0, sticky="nsew")
             self._info_visible = True
@@ -180,6 +181,7 @@ class TablePanel(ttk.Frame):
     def _hide_placeholder(self):
         if self._info_visible:
             self._info_view.grid_remove()
+            self._virtual_scroll.set_visible(True)
             self._sheet.grid(row=0, column=0, sticky="nsew")
             self._info_visible = False
 

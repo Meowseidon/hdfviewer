@@ -30,6 +30,13 @@ class VirtualScroll:
         for key in ("Up", "Down", "Left", "Right", "Prior", "Next", "Home", "End", "Tab"):
             sheet.bind_class(tag, f"<KeyPress-{key}>", self._key)
 
+    def set_visible(self, visible):
+        for bar in self.bars:
+            if visible:
+                bar.grid()
+            else:
+                bar.grid_remove()
+
     def _positions(self, axis):
         return self.sheet.MT.row_positions if axis == 0 else self.sheet.MT.col_positions
 
