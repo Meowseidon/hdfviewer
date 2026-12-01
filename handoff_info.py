@@ -367,7 +367,7 @@ def _sn_order_rows(info: dict) -> list[tuple]:
     for name, order in info["sn_order_sources"]:
         value = msg("unknown") if order is None else _number(order)
         style = None if order == info["sn_order"] else "error"
-        rows.append((name, value, None, style))
+        rows.append((f"{name}:", value, None, style, True))
     return rows
 
 
@@ -381,5 +381,5 @@ def _material_rows(evidence: dict) -> list[tuple]:
     rows: list[tuple] = [(msg("Material count:"), _number(majority), None, None)]
     for entry in entries:
         style = None if entry["count"] == majority else "error"
-        rows.append((entry["path"], _number(entry["count"]), None, style))
+        rows.append((f"{entry['path']}:", _number(entry["count"]), None, style, True))
     return rows

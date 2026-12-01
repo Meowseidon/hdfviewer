@@ -12,6 +12,7 @@ from __future__ import annotations
 from localized_ui import tk, ttk
 
 VALUE_MIN_WIDTH = 60
+INDENT_WIDTH = 28
 
 
 class InfoView(ttk.Frame):
@@ -74,10 +75,17 @@ class InfoView(ttk.Frame):
             label, value = entry[0], entry[1]
             note = entry[2] if len(entry) > 2 else None
             style = entry[3] if len(entry) > 3 else None
+            indent = bool(entry[4]) if len(entry) > 4 else False
             foreground = "#c0392b" if style == "error" else None
 
             label_widget = ttk.Label(self._inner, text=label, anchor="nw", justify="left")
-            label_widget.grid(row=row, column=0, sticky="nw", padx=(0, 16), pady=2)
+            label_widget.grid(
+                row=row,
+                column=0,
+                sticky="nw",
+                padx=(INDENT_WIDTH if indent else 0, 16),
+                pady=2,
+            )
 
             value_options = {"anchor": "w", "justify": "left"}
             if foreground:

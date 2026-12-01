@@ -96,10 +96,13 @@ class HandoffInfoTests(unittest.TestCase):
         self.assertEqual(evidence["majority"], 2)
 
         rows = summary_rows(info, "mismatch.hdf")
-        flagged = {str(row[0]): (str(row[1]), row[3]) for row in rows if row[0] is not None}
-        self.assertEqual(flagged["ScatterGroupMax"], ("13", "error"))
-        self.assertEqual(flagged["ScatterGroupMin"], ("13", "error"))
-        self.assertEqual(flagged["AbsorptionXS"], ("2", None))
+        flagged = {str(row[0]): row for row in rows if row[0] is not None}
+        self.assertEqual((str(flagged["ScatterGroupMax:"][1]), flagged["ScatterGroupMax:"][3]), ("13", "error"))
+        self.assertEqual((str(flagged["ScatterGroupMin:"][1]), flagged["ScatterGroupMin:"][3]), ("13", "error"))
+        self.assertEqual(str(flagged["AbsorptionXS:"][1]), "2")
+        # Expanded rows are indented under the summary row.
+        self.assertTrue(flagged["ScatterGroupMax:"][4])
+        self.assertTrue(flagged["AbsorptionXS:"][4])
 
     def test_sn_order_mismatch_lists_each_source(self):
         mismatch = Path(self.directory.name) / "sn_mismatch.hdf"
@@ -118,10 +121,11 @@ class HandoffInfoTests(unittest.TestCase):
         )
 
         rows = summary_rows(info, "sn_mismatch.hdf")
-        flagged = {str(row[0]): (str(row[1]), row[3]) for row in rows if row[0] is not None}
-        self.assertEqual(flagged["DirectionNum"], ("8", "error"))
-        self.assertEqual(flagged["QuadSets"], ("2", "error"))
-        self.assertEqual(flagged["SnOrder"], ("6", None))  # first derived order is the reference
+        flagged = {str(row[0]): row for row in rows if row[0] is not None}
+        self.assertEqual((str(flagged["DirectionNum:"][1]), flagged["DirectionNum:"][3]), ("8", "error"))
+        self.assertEqual((str(flagged["QuadSets:"][1]), flagged["QuadSets:"][3]), ("2", "error"))
+        self.assertEqual((str(flagged["SnOrder:"][1]), flagged["SnOrder:"][3]), ("6", None))
+        self.assertTrue(flagged["SnOrder:"][4])
 
     def test_non_handoff_file_returns_none(self):
         plain = Path(self.directory.name) / "plain.h5"
