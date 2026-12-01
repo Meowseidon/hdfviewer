@@ -85,6 +85,7 @@ class HandoffInfoTests(unittest.TestCase):
         evidence = info["material_evidence"]
         self.assertTrue(evidence["agrees"])
         self.assertEqual(evidence["majority"], 2)
+        self.assertEqual(evidence["entries"][0], {"path": "MaterialNum", "count": 2})
 
     def test_material_mismatch_reports_each_dataset(self):
         mismatch = Path(self.directory.name) / "mismatch.hdf"
@@ -103,6 +104,26 @@ class HandoffInfoTests(unittest.TestCase):
         # Expanded rows are indented under the summary row.
         self.assertTrue(flagged["ScatterGroupMax:"][4])
         self.assertTrue(flagged["AbsorptionXS:"][4])
+
+    def test_material_num_participates_in_material_count_checks(self):
+        mismatch = Path(self.directory.name) / "material_num_mismatch.hdf"
+        _write_handoff(mismatch)
+        with h5py.File(mismatch, "a") as hdf:
+            del hdf["Input/General/MaterialNum"]
+            hdf["Input/General/MaterialNum"] = np.array([[5]])
+        self.manager.open(str(mismatch))
+        info = self.manager.read_handoff_info()
+        evidence = info["material_evidence"]
+        self.assertFalse(evidence["agrees"])
+        self.assertEqual(evidence["majority"], 2)
+        self.assertIn({"path": "MaterialNum", "count": 5}, evidence["entries"])
+
+        rows = summary_rows(info, "mismatch.hdf")
+        flagged = {str(row[0]): row for row in rows if row[0] is not None}
+        self.assertEqual(
+            (str(flagged["MaterialNum:"][1]), flagged["MaterialNum:"][3]), ("5", "error")
+        )
+        self.assertTrue(flagged["MaterialNum:"][4])
 
     def test_sn_order_mismatch_lists_each_source(self):
         mismatch = Path(self.directory.name) / "sn_mismatch.hdf"

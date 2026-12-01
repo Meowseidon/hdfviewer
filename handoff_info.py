@@ -229,8 +229,8 @@ def _material_count(dataset: h5py.Dataset, kind: str, p_order: int | None) -> in
 
 
 def _material_evidence(h5: h5py.File, declared: int, p_order: int | None) -> dict:
-    """Collect the material count each dataset reports and find disagreements."""
-    entries: list[dict] = []
+    """Collect the material count each source reports and find disagreements."""
+    entries: list[dict] = [{"path": "MaterialNum", "count": declared}]
     for path, kind in MATERIAL_SOURCES:
         if path not in h5:
             continue
