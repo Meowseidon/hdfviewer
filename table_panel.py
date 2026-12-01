@@ -68,10 +68,12 @@ class TablePanel(ttk.Frame):
         parent,
         on_data_modified: Callable[[str], None] | None = None,
         on_structure_modified: Callable[[str], None] | None = None,
+        on_summary_activate: Callable[[str], None] | None = None,
     ):
         super().__init__(parent)
         self._on_data_modified = on_data_modified
         self._on_structure_modified = on_structure_modified
+        self._on_summary_activate = on_summary_activate
         self._hdf = None
         self._current_ds_path: str | None = None
         self._current_info: dict | None = None
@@ -152,7 +154,7 @@ class TablePanel(ttk.Frame):
             lambda: (TABLE_WINDOW_ROWS, TABLE_WINDOW_COLUMNS),
             self._load_scroll_buffer,
         )
-        self._info_view = InfoView(table_frame)
+        self._info_view = InfoView(table_frame, on_activate=self._summary_activated)
         self._info_visible = False
         self._show_placeholder()
         self._status_bar = ttk.Label(self, anchor="w", padding=(6, 2))
@@ -177,6 +179,10 @@ class TablePanel(ttk.Frame):
     def show_handoff_summary(self, rows, hint=None):
         self.clear()
         self._show_placeholder(rows, hint)
+
+    def _summary_activated(self, target: str):
+        if self._on_summary_activate is not None and not self._io_blocked:
+            self._on_summary_activate(target)
 
     def _hide_placeholder(self):
         if self._info_visible:

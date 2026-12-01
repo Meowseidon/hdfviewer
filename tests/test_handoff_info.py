@@ -9,8 +9,9 @@ from handoff_info import summary_rows
 from hdf_io import HdfManager
 
 
-def _write_handoff(path: Path, *, material_counts=None) -> None:
+def _write_handoff(path: Path, *, material_counts=None, input_file_widths=None) -> None:
     counts = material_counts or {}
+    widths = input_file_widths or {}
     with h5py.File(path, "w") as hdf:
         transport = hdf.create_group("Input/TransportControls")
         transport.create_dataset("NeuGroupNum", data=[[3]])
@@ -43,6 +44,10 @@ def _write_handoff(path: Path, *, material_counts=None) -> None:
         for name in ("CollisionFluxMoments", "CollisionOrder", "CollisionPrefixFlux",
                      "DistriSource", "SourceSpectrum"):
             sources.create_dataset(name, data=np.zeros((1,)))
+        if widths:
+            input_file = hdf.create_group("InputFile")
+            for name, width in widths.items():
+                input_file.create_dataset(name, data=np.zeros((1, width)))
 
 
 def _write_plain(path: Path) -> None:
@@ -147,6 +152,50 @@ class HandoffInfoTests(unittest.TestCase):
         self.assertEqual((str(flagged["QuadSets:"][1]), flagged["QuadSets:"][3]), ("2", "error"))
         self.assertEqual((str(flagged["SnOrder:"][1]), flagged["SnOrder:"][3]), ("6", None))
         self.assertTrue(flagged["SnOrder:"][4])
+
+    def test_post_risk_rows_only_include_lines_wider_than_one_thousand(self):
+        risky = Path(self.directory.name) / "post_risk.hdf"
+        _write_handoff(
+            risky,
+            input_file_widths={"Line00001": 1000, "Line00002": 1001, "Line00010": 2000},
+        )
+        self.manager.open(str(risky))
+        info = self.manager.read_handoff_info()
+        self.assertEqual(
+            [(entry["name"], entry["columns"]) for entry in info["post_risk_lines"]],
+            [("Line00002", 1001), ("Line00010", 2000)],
+        )
+
+        rows = summary_rows(info, "post_risk.hdf")
+        flagged = {str(row[0]): row for row in rows if row[0] is not None}
+        self.assertEqual(
+            (str(flagged["Post risk:"][1]), flagged["Post risk:"][3]), ("Present", "error")
+        )
+        self.assertEqual(
+            (str(flagged["Line00002:"][1]), flagged["Line00002:"][3]), ("1,001 columns", "error")
+        )
+        self.assertTrue(flagged["Line00002:"][4])
+        self.assertEqual(flagged["Line00002:"][5], "InputFile/Line00002")
+        self.assertNotIn("Line00001:", flagged)
+
+    def test_no_post_risk_rows_when_all_lines_fit(self):
+        self.manager.open(str(self.path))
+        info = self.manager.read_handoff_info()
+        self.assertEqual(info["post_risk_lines"], [])
+        rows = summary_rows(info, "handoff.hdf")
+        self.assertNotIn("Post risk:", [str(row[0]) for row in rows if row[0] is not None])
+
+    def test_switch_thread_and_post_risk_rows_point_at_datasets(self):
+        risky = Path(self.directory.name) / "post_risk.hdf"
+        _write_handoff(risky, input_file_widths={"Line00002": 1001})
+        self.manager.open(str(risky))
+        info = self.manager.read_handoff_info()
+        rows = summary_rows(info, "post_risk.hdf")
+        targets = {str(row[0]): row[5] if len(row) > 5 else None for row in rows if row[0] is not None}
+        self.assertEqual(targets["First-collision source switch:"], "Input/General/FCMethod")
+        self.assertEqual(targets["Thread count:"], "Input/Acceleration/ProcessorNum")
+        self.assertEqual(targets["Line00002:"], "InputFile/Line00002")
+        self.assertIsNone(targets["Total groups:"])
 
     def test_non_handoff_file_returns_none(self):
         plain = Path(self.directory.name) / "plain.h5"

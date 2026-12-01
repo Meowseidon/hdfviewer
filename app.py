@@ -291,6 +291,7 @@ class App:
             right_frame,
             on_data_modified=self._on_data_modified,
             on_structure_modified=self._on_structure_modified,
+            on_summary_activate=self._on_summary_activate,
         )
         self.table_panel.pack(fill="both", expand=True)
         self.table_panel.bind("<<GraphViewChanged>>", lambda _: self._graph_source_changed())
@@ -478,6 +479,16 @@ class App:
         rows = summary_rows(info, file_name, file_size)
         hint = msg("Double-click blank space in the HDF structure tree to show this summary again.")
         self.table_panel.show_handoff_summary(rows, hint)
+
+    def _on_summary_activate(self, ds_path: str):
+        """Open the Dataset a summary row points at, as a structure-tree click would."""
+        if getattr(self, "_save_active", False) or not self.hdf.is_open:
+            return
+        if not self.tree_panel.select_path(ds_path, notify=False):
+            self.status_label.config(text=msg("Cannot locate: {0}", ds_path))
+            return
+        self._on_dataset_selected(ds_path)
+        self.status_label.config(text=msg("Located: {0}", ds_path))
 
     def _show_repair(self):
         if self._has_background_task():

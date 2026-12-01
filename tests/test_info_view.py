@@ -1,12 +1,47 @@
+import tkinter as tk
 from unittest.mock import patch
 
 from tk_support import HiddenTkTestCase
 
 from app import App
+from info_view import InfoView
 
 
 def rows(count):
     return [(f"Label {index}", str(index), None, None) for index in range(count)]
+
+
+class InfoViewActivationTests(HiddenTkTestCase):
+    def test_double_click_activates_rows_that_point_at_a_dataset(self):
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        activated = []
+        view = InfoView(root, on_activate=activated.append)
+        view.pack(fill="both", expand=True)
+        view.set_content(
+            [
+                ("Total groups:", "4", None, None),
+                (
+                    "Thread count:",
+                    "16",
+                    "(2, 2, 4)",
+                    None,
+                    False,
+                    "Input/Acceleration/ProcessorNum",
+                ),
+            ]
+        )
+        root.update()
+        labels = [w for w in view._inner.winfo_children() if isinstance(w, tk.Label)]
+        by_text = {str(widget.cget("text")): widget for widget in labels}
+        self.assertEqual(str(by_text["Total groups:"].cget("cursor")), "")
+        self.assertEqual(str(by_text["Thread count:"].cget("cursor")), "hand2")
+        self.assertEqual(str(by_text["16"].cget("cursor")), "hand2")
+        # Tk refuses to synthesize Double events, so check the binding exists
+        # and exercise the handler it calls.
+        self.assertTrue(by_text["Thread count:"].bind("<Double-Button-1>"))
+        view._activate("Input/Acceleration/ProcessorNum")
+        self.assertEqual(activated, ["Input/Acceleration/ProcessorNum"])
 
 
 class InfoViewScrollbarTests(HiddenTkTestCase):

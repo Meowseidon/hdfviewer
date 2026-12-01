@@ -18,10 +18,11 @@ INDENT = "    "
 
 
 class InfoView(ttk.Frame):
-    def __init__(self, parent):
+    def __init__(self, parent, on_activate=None):
         super().__init__(parent)
         self._rows: list[tuple] = []
         self._hint = None
+        self._on_activate = on_activate
 
         colors = palette()
         self._canvas = tk.Canvas(self, highlightthickness=0, bg=colors.surface)
@@ -103,6 +104,7 @@ class InfoView(ttk.Frame):
         columnspan=1,
         grid_pady=0,
         font=None,
+        target=None,
     ):
         widget = tk.Label(
             self._inner,
@@ -116,12 +118,20 @@ class InfoView(ttk.Frame):
         )
         if font is not None:
             widget.configure(font=font)
+        if target is not None:
+            widget.configure(cursor="hand2")
+            widget.bind("<Double-Button-1>", lambda _event, path=target: self._activate(path))
         if columnspan > 1:
             widget.grid(row=row, column=column, columnspan=columnspan, sticky="ew", pady=grid_pady)
         else:
             widget.grid(row=row, column=column, sticky="nsew", pady=grid_pady)
         self._bind_wheel(widget)
         return widget
+
+    def _activate(self, target):
+        if self._on_activate is not None:
+            self._on_activate(target)
+        return "break"
 
     def _render(self):
         for widget in self._inner.winfo_children():
@@ -150,11 +160,17 @@ class InfoView(ttk.Frame):
             style = entry[3] if len(entry) > 3 else None
             fg = colors.error if style == "error" else colors.foreground
             indent = bool(entry[4]) if len(entry) > 4 else False
+            target = entry[5] if len(entry) > 5 else None
 
             self._label(
-                row, 0, INDENT + render(entry[0]) if indent else render(entry[0]), bg=bg, fg=fg
+                row,
+                0,
+                INDENT + render(entry[0]) if indent else render(entry[0]),
+                bg=bg,
+                fg=fg,
+                target=target,
             )
-            self._label(row, 1, render(entry[1]), bg=bg, fg=fg)
+            self._label(row, 1, render(entry[1]), bg=bg, fg=fg, target=target)
             note = entry[2] if len(entry) > 2 else None
             self._label(
                 row,
@@ -164,6 +180,7 @@ class InfoView(ttk.Frame):
                 fg=fg,
                 anchor="e",
                 padx=12,
+                target=target,
             )
             row += 1
             stripe += 1

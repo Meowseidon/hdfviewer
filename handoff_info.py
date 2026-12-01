@@ -25,6 +25,8 @@ REQUIRED_PATHS = (
     "Input/TransportControls/PhoGroupNum",
 )
 MESH_COORD_COLUMNS = slice(3, 9)  # xmin, xmax, ymin, ymax, zmin, zmax
+INPUT_FILE_GROUP = "InputFile"
+POST_RISK_COLUMNS = 1000
 _CHUNK_ROWS = 1 << 16
 _ENABLED_WORDS = frozenset({"y", "yes", "true", "1"})
 
@@ -201,7 +203,35 @@ def read_handoff_info(h5: h5py.File) -> dict | None:
     )
 
     info["material_evidence"] = _material_evidence(h5, mat_num, info["p_order"])
+    info["post_risk_lines"] = _post_risk_lines(h5)
     return info
+
+
+def _post_risk_lines(h5: h5py.File) -> list[dict]:
+    """Return InputFile lines whose second dimension exceeds POST_RISK_COLUMNS."""
+    if INPUT_FILE_GROUP not in h5 or not isinstance(h5[INPUT_FILE_GROUP], h5py.Group):
+        return []
+    group = h5[INPUT_FILE_GROUP]
+    lines: list[dict] = []
+    for name in group:
+        try:
+            dataset = group.get(name)
+            if (
+                isinstance(dataset, h5py.Dataset)
+                and dataset.ndim >= 2
+                and dataset.shape[1] > POST_RISK_COLUMNS
+            ):
+                lines.append(
+                    {
+                        "name": name,
+                        "path": f"{INPUT_FILE_GROUP}/{name}",
+                        "columns": int(dataset.shape[1]),
+                    }
+                )
+        except Exception:
+            continue
+    lines.sort(key=lambda entry: entry["name"])
+    return lines
 
 
 MATERIAL_SOURCES = (
@@ -278,8 +308,10 @@ def _size_note(size: int | None):
 def summary_rows(info: dict | None, file_name: str, file_size: int | None = None) -> list[tuple]:
     """Build summary rows.
 
-    A heading is ``(None, text)``. A data row is ``(label, value, note, style)``
-    where ``note`` (the right-aligned parenthetical) and ``style`` may be None.
+    A heading is ``(None, text)``. A data row is
+    ``(label, value, note, style, indent, target)`` where ``note`` (the
+    right-aligned parenthetical) and ``style`` may be None and ``target`` is
+    the Dataset path opened by double-clicking the row.
     """
     if info is None:
         return [
@@ -325,6 +357,8 @@ def summary_rows(info: dict | None, file_name: str, file_size: int | None = None
             msg("Enabled") if info["fc_enabled"] else msg("Disabled"),
             None,
             None,
+            False,
+            "Input/General/FCMethod",
         )
     )
     sources = info["sources_datasets"]
@@ -339,6 +373,7 @@ def summary_rows(info: dict | None, file_name: str, file_size: int | None = None
     rows.extend(_material_rows(info["material_evidence"]))
     if info.get("processor_num") is not None:
         dims = ", ".join(str(value) for value in info["processor_num"])
+        target = "Input/Acceleration/ProcessorNum"
         if info["thread_count"] is not None:
             rows.append(
                 (
@@ -346,10 +381,34 @@ def summary_rows(info: dict | None, file_name: str, file_size: int | None = None
                     _number(info["thread_count"]),
                     msg("({0})", dims),
                     None,
+                    False,
+                    target,
                 )
             )
         else:
-            rows.append((msg("Thread count:"), msg("unknown"), msg("({0})", dims), None))
+            rows.append(
+                (msg("Thread count:"), msg("unknown"), msg("({0})", dims), None, False, target)
+            )
+    rows.extend(_post_risk_rows(info.get("post_risk_lines", ())))
+    return rows
+
+
+def _post_risk_rows(lines) -> list[tuple]:
+    """One risk row per InputFile line wider than the safe column count."""
+    if not lines:
+        return []
+    rows: list[tuple] = [(msg("Post risk:"), msg("Present"), None, "error")]
+    for line in lines:
+        rows.append(
+            (
+                msg("{0}:", line["name"]),
+                msg("{0} columns", _number(line["columns"])),
+                None,
+                "error",
+                True,
+                line["path"],
+            )
+        )
     return rows
 
 
