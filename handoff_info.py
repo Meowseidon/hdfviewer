@@ -268,7 +268,14 @@ def _number(value) -> str:
     return f"{value:,}" if isinstance(value, int) else str(value)
 
 
-def summary_rows(info: dict | None, file_name: str) -> list[tuple]:
+def _size_note(size: int | None):
+    """File size in whole MB with a thousands separator, for the File row note."""
+    if size is None:
+        return None
+    return msg("{0} {1}", f"{size / (1024 * 1024):,.0f}", msg("MB"))
+
+
+def summary_rows(info: dict | None, file_name: str, file_size: int | None = None) -> list[tuple]:
     """Build summary rows.
 
     A heading is ``(None, text)``. A data row is ``(label, value, note, style)``
@@ -277,13 +284,16 @@ def summary_rows(info: dict | None, file_name: str) -> list[tuple]:
     if info is None:
         return [
             (None, msg("This file has no SN handoff metadata.")),
-            (msg("File:"), file_name, None, None),
+            (msg("File:"), file_name, _size_note(file_size), None),
         ]
 
-    rows: list[tuple] = [(None, msg("SN handoff summary")), (msg("File:"), file_name, None, None)]
+    rows: list[tuple] = [
+        (None, msg("SN handoff summary")),
+        (msg("File:"), file_name, _size_note(file_size), None),
+    ]
     rows.append(
         (
-            msg("Total groups (neutron + photon):"),
+            msg("Total groups:"),
             _number(info["total_group_num"]),
             msg("(neutron {0} + photon {1})", _number(info["neu_group_num"]), _number(info["pho_group_num"])),
             None,
@@ -311,7 +321,7 @@ def summary_rows(info: dict | None, file_name: str) -> list[tuple]:
         )
     rows.append(
         (
-            msg("First-collision source switch (FCMethod):"),
+            msg("First-collision source switch:"),
             msg("Enabled") if info["fc_enabled"] else msg("Disabled"),
             None,
             None,

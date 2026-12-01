@@ -1,3 +1,4 @@
+import os
 import threading
 from dataclasses import dataclass
 from math import prod
@@ -419,7 +420,11 @@ class App:
         except Exception:
             filepath, info = None, None
         file_name = Path(filepath).name if filepath else ""
-        rows = summary_rows(info, file_name)
+        try:
+            file_size = os.path.getsize(filepath) if filepath else None
+        except OSError:
+            file_size = None
+        rows = summary_rows(info, file_name, file_size)
         hint = msg("Double-click blank space in the HDF structure tree to show this summary again.")
         self.table_panel.show_handoff_summary(rows, hint)
 

@@ -142,20 +142,31 @@ class HandoffInfoTests(unittest.TestCase):
         rows = summary_rows(info, "handoff.hdf")
         by_label = {str(row[0]): row for row in rows if row[0] is not None}
         for expected in (
-            "Total groups (neutron + photon):",
+            "Total groups:",
             "SN order:",
             "P order:",
             "Mesh cells:",
-            "First-collision source switch (FCMethod):",
+            "First-collision source switch:",
             "First-collision source arrays:",
             "Material count:",
             "Thread count:",
         ):
             self.assertIn(expected, by_label)
         # Parenthetical details are preserved as right-aligned notes.
-        self.assertEqual(str(by_label["Total groups (neutron + photon):"][2]), "(neutron 3 + photon 1)")
+        self.assertEqual(str(by_label["Total groups:"][2]), "(neutron 3 + photon 1)")
         self.assertEqual(str(by_label["SN order:"][2]), "(directions 8)")
         self.assertEqual(str(by_label["P order:"][2]), "(9 moments)")
+
+    def test_file_row_carries_size_in_megabytes(self):
+        self.manager.open(str(self.path))
+        info = self.manager.read_handoff_info()
+        rows = summary_rows(info, "handoff.hdf", 8_140_608_152)
+        by_label = {str(row[0]): row for row in rows if row[0] is not None}
+        self.assertEqual(str(by_label["File:"][2]), "7,763 MB")
+
+        rows = summary_rows(info, "handoff.hdf")
+        by_label = {str(row[0]): row for row in rows if row[0] is not None}
+        self.assertIsNone(by_label["File:"][2])
 
     def test_summary_rows_for_missing_metadata(self):
         rows = summary_rows(None, "plain.h5")
