@@ -9,17 +9,29 @@ from handoff_info import summary_rows
 from hdf_io import HdfManager
 
 
-def _write_handoff(path: Path) -> None:
+def _write_handoff(path: Path, *, material_counts=None) -> None:
+    counts = material_counts or {}
     with h5py.File(path, "w") as hdf:
         transport = hdf.create_group("Input/TransportControls")
         transport.create_dataset("NeuGroupNum", data=[[3]])
         transport.create_dataset("PhoGroupNum", data=[[1]])
         transport.create_dataset("ScatterDegree", data=[[2]])
+        transport.create_dataset("SnOrder", data=[[2]])
         hdf.create_dataset("Input/General/MaterialNum", data=[[2]])
         hdf.create_dataset("Input/General/FCMethod", data=np.array([[b"y", b"e", b"s"]]))
         hdf.create_dataset("Input/Acceleration/ProcessorNum", data=[[2, 2, 4]])
         hdf.create_dataset("Angle/QuadSets", data=np.zeros((8, 4)))
+        hdf.create_dataset("Angle/DirectionNum", data=[[8]])
         hdf.create_dataset("CrossSection/ScatterInfo/ScatterXS", data=np.zeros((4, 4, 6)))
+        for name in ("AbsorptionXS", "Heat", "NuFissionXS", "TotalXS"):
+            hdf.create_dataset(f"CrossSection/{name}", data=np.zeros((4, counts.get(name, 2))))
+        for name in ("ScatterGroupMax", "ScatterGroupMin"):
+            hdf.create_dataset(
+                f"CrossSection/ScatterInfo/{name}", data=np.zeros((4, counts.get(name, 2)))
+            )
+        hdf.create_dataset(
+            "Geometry/MeshMaterial", data=np.array([[1], [2], [2]], dtype="i4")
+        )
         hdf.create_dataset("Geometry/MeshNum", data=[[2, 2, 2, 8]])
         rows = []
         for z in (0.0, 1.0):
@@ -55,7 +67,9 @@ class HandoffInfoTests(unittest.TestCase):
         self.assertEqual(info["neu_group_num"], 3)
         self.assertEqual(info["pho_group_num"], 1)
         self.assertEqual(info["direction_num"], 8)
-        self.assertEqual(info["sn_order"], 80)
+        self.assertEqual(info["sn_order"], 2)  # declared SnOrder, 2·(2+2)=8 directions
+        self.assertTrue(info["sn_order_consistent"])
+        self.assertEqual(info["sn_order_sources"], [("SnOrder", 2), ("DirectionNum", 2), ("QuadSets", 2)])
         self.assertEqual(info["material_num"], 2)
         self.assertEqual(info["p_order"], 2)  # 6 moments / 2 materials - 1
         self.assertEqual(info["p_moment_num"], 9)
@@ -68,6 +82,46 @@ class HandoffInfoTests(unittest.TestCase):
         self.assertEqual(info["bounds"]["zmax"], 2.0)
         self.assertEqual(info["processor_num"], [2, 2, 4])
         self.assertEqual(info["thread_count"], 16)
+        evidence = info["material_evidence"]
+        self.assertTrue(evidence["agrees"])
+        self.assertEqual(evidence["majority"], 2)
+
+    def test_material_mismatch_reports_each_dataset(self):
+        mismatch = Path(self.directory.name) / "mismatch.hdf"
+        _write_handoff(mismatch, material_counts={"ScatterGroupMax": 13, "ScatterGroupMin": 13})
+        self.manager.open(str(mismatch))
+        info = self.manager.read_handoff_info()
+        evidence = info["material_evidence"]
+        self.assertFalse(evidence["agrees"])
+        self.assertEqual(evidence["majority"], 2)
+
+        rows = summary_rows(info, "mismatch.hdf")
+        flagged = {str(row[0]): (str(row[1]), row[2]) for row in rows if len(row) > 2}
+        self.assertEqual(flagged["ScatterGroupMax"], ("13", "error"))
+        self.assertEqual(flagged["ScatterGroupMin"], ("13", "error"))
+        self.assertNotIn("AbsorptionXS", flagged)
+
+    def test_sn_order_mismatch_lists_each_source(self):
+        mismatch = Path(self.directory.name) / "sn_mismatch.hdf"
+        _write_handoff(mismatch)
+        with h5py.File(mismatch, "a") as hdf:
+            del hdf["Input/TransportControls/SnOrder"]
+            hdf["Input/TransportControls/SnOrder"] = np.array([[6]])
+            del hdf["Angle/DirectionNum"]
+            hdf["Angle/DirectionNum"] = np.array([[80]])
+        self.manager.open(str(mismatch))
+        info = self.manager.read_handoff_info()
+        self.assertFalse(info["sn_order_consistent"])
+        self.assertEqual(
+            info["sn_order_sources"],
+            [("SnOrder", 6), ("DirectionNum", 8), ("QuadSets", 2)],
+        )
+
+        rows = summary_rows(info, "sn_mismatch.hdf")
+        flagged = {str(row[0]): (str(row[1]), row[2]) for row in rows if len(row) > 2}
+        self.assertEqual(flagged["DirectionNum"], ("8", "error"))
+        self.assertEqual(flagged["QuadSets"], ("2", "error"))
+        self.assertNotIn("SnOrder", flagged)  # first derived order is the reference
 
     def test_non_handoff_file_returns_none(self):
         plain = Path(self.directory.name) / "plain.h5"
@@ -82,7 +136,7 @@ class HandoffInfoTests(unittest.TestCase):
         self.manager.open(str(self.path))
         info = self.manager.read_handoff_info()
         rows = summary_rows(info, "handoff.hdf")
-        labels = [str(label) for label, _ in rows if label is not None]
+        labels = [str(label) for label, *_ in rows if label is not None]
         for expected in (
             "Total groups (neutron + photon):",
             "SN order:",
@@ -97,7 +151,9 @@ class HandoffInfoTests(unittest.TestCase):
 
     def test_summary_rows_for_missing_metadata(self):
         rows = summary_rows(None, "plain.h5")
-        self.assertIn("This file has no SN handoff metadata.", [str(value) for _, value in rows])
+        self.assertIn(
+            "This file has no SN handoff metadata.", [str(value) for _, value, *_ in rows]
+        )
 
 
 if __name__ == "__main__":

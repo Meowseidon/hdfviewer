@@ -21,7 +21,9 @@ class InfoView(ttk.Frame):
         for widget in self._canvas.winfo_children():
             widget.destroy()
         row = 0
-        for label, value in rows:
+        for entry in rows:
+            label, value = entry[0], entry[1]
+            style = entry[2] if len(entry) > 2 else None
             if label is None:
                 ttk.Label(
                     self._canvas,
@@ -34,9 +36,12 @@ class InfoView(ttk.Frame):
                 ttk.Label(self._canvas, text=label, anchor="nw", justify="left").grid(
                     row=row, column=0, sticky="nw", padx=(0, 16), pady=2
                 )
-                ttk.Label(
-                    self._canvas, text=value, anchor="w", justify="left", wraplength=640
-                ).grid(row=row, column=1, sticky="w", pady=2)
+                value_options = {"anchor": "w", "justify": "left", "wraplength": 640}
+                if style == "error":
+                    value_options["foreground"] = "#c0392b"
+                ttk.Label(self._canvas, text=value, **value_options).grid(
+                    row=row, column=1, sticky="w", pady=2
+                )
             row += 1
         if hint:
             ttk.Label(
