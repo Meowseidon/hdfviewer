@@ -229,6 +229,7 @@ class App:
             can_paste=self._has_clipboard,
             on_group_select=self._on_group_selected,
             on_blank_double_click=self._show_handoff_summary,
+            on_copy_path=self._copy_relative_path,
         )
         self.tree_panel.pack(fill="both", expand=True)
         main_pw.add(left_frame, weight=1)
@@ -516,6 +517,17 @@ class App:
             self.status_label.config(text=msg("Deleted {0}: /{1} (unsaved)", kind, path))
         except Exception as exc:
             messagebox.showerror(msg("Delete Error"), error_text(exc), parent=self.root)
+
+    def _copy_relative_path(self, path: str, object_type: str):
+        if getattr(self, "_save_active", False):
+            return
+        relative = path.strip("/")
+        if not relative:
+            return
+        if system_clipboard.set_text(relative, self.root):
+            self.status_label.config(text=msg("Copied relative path: {0}", relative))
+        else:
+            self.status_label.config(text=msg("Could not copy the relative path to the clipboard."))
 
     def _copy_object(self, path: str, object_type: str):
         if getattr(self, "_save_active", False):

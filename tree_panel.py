@@ -15,11 +15,13 @@ class TreePanel(ttk.Frame):
         can_paste=None,
         on_group_select=None,
         on_blank_double_click=None,
+        on_copy_path=None,
     ):
         super().__init__(parent)
         self._on_dataset_select = on_dataset_select
         self._on_group_select = on_group_select
         self._on_blank_double_click = on_blank_double_click
+        self._on_copy_path = on_copy_path
         self._on_delete = on_delete
         self._on_copy = on_copy
         self._on_paste = on_paste
@@ -47,12 +49,17 @@ class TreePanel(ttk.Frame):
         self.tree.bind("<Delete>", self._delete_selected)
         self.tree.bind("<Control-c>", self._copy_selected)
         self.tree.bind("<Control-C>", self._copy_selected)
+        self.tree.bind("<Control-Shift-C>", self._copy_path_selected)
+        self.tree.bind("<Control-Shift-c>", self._copy_path_selected)
         self.tree.bind("<Control-v>", self._paste_selected)
         self.tree.bind("<Control-V>", self._paste_selected)
         self.tree.bind("<F2>", self._rename_selected)
         self._context_menu = tk.Menu(self, tearoff=False)
         self._copy_index = self._add_menu_command(
             msg("Copy"), accelerator="Ctrl+C", command=self._copy_selected
+        )
+        self._copy_path_index = self._add_menu_command(
+            msg("Copy Relative Path"), accelerator="Ctrl+Shift+C", command=self._copy_path_selected
         )
         self._paste_index = self._add_menu_command(
             msg("Paste"), accelerator="Ctrl+V", command=self._paste_selected
@@ -82,7 +89,7 @@ class TreePanel(ttk.Frame):
         else:
             # Blank space below the tree targets the root Group.
             self.tree.selection_set(())
-        for index in (self._copy_index, self._rename_index, self._delete_index):
+        for index in (self._copy_index, self._copy_path_index, self._rename_index, self._delete_index):
             self._context_menu.entryconfigure(index, state="normal" if on_node else "disabled")
         self._context_menu.entryconfigure(
             self._paste_index, state="normal" if self._can_paste() else "disabled"
@@ -115,6 +122,12 @@ class TreePanel(ttk.Frame):
         selected = self._selected_object()
         if selected and self._on_copy:
             self._on_copy(*selected)
+        return "break"
+
+    def _copy_path_selected(self, event=None):
+        selected = self._selected_object()
+        if selected and self._on_copy_path:
+            self._on_copy_path(*selected)
         return "break"
 
     def _paste_selected(self, event=None):
