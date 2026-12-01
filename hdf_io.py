@@ -1142,16 +1142,31 @@ class HdfManager:
         except Exception:
             pass
 
+    @staticmethod
+    def _write_array(dataset, data: np.ndarray):
+        # HDF5 truncates full-width values of NULLTERM fixed strings when it
+        # converts through a default memory type. Writing with the file type
+        # as the memory type preserves the bytes already held in the array.
+        type_id = dataset.id.get_type()
+        if (
+            type_id.get_class() == h5py.h5t.STRING
+            and not type_id.is_variable_str()
+            and type_id.get_strpad() == h5py.h5t.STR_NULLTERM
+        ):
+            dataset.id.write(h5py.h5s.ALL, h5py.h5s.ALL, np.ascontiguousarray(data), mtype=type_id)
+        else:
+            dataset[()] = data
+
     def _write_dataset(self, path: str, data: np.ndarray):
         ds = self._file[path]
         if ds.shape == data.shape:
-            ds[()] = data
+            self._write_array(ds, data)
             return
         if ds.chunks is not None and all(
             limit is None or size <= limit for size, limit in zip(data.shape, ds.maxshape)
         ):
             ds.resize(data.shape)
-            ds[()] = data
+            self._write_array(ds, data)
             return
 
         # Fixed-size HDF5 Datasets must be replaced to change their shape.

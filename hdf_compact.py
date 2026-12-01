@@ -15,6 +15,9 @@ from i18n import msg
 from search import iter_block_slices
 
 BLOCK_BYTES = 16 * 1024 * 1024
+# Linear chunk iteration is one metadata pass; the index-based lookup costs a
+# full lookup per chunk. Bound the materialised iterator to keep memory small.
+MAX_ENUMERATED_CHUNKS = 1_000_000
 
 
 def _digest(value):
@@ -29,6 +32,26 @@ def _identity(obj):
 
 def _tracks_order(group):
     return bool(group.id.get_create_plist().get_link_creation_order() & h5py.h5p.CRT_ORDER_TRACKED)
+
+
+def _destination_type(source):
+    """Return the source datatype, making fixed strings safe to write.
+
+    A NULLTERM fixed string cannot hold a value that fills its whole width
+    (e.g. a one-byte string containing "yes"). Writing such a value through
+    HDF5 stores NULs instead. NULLPAD keeps the bytes and reads back
+    identically, so only that padding mode is changed.
+    """
+    type_id = source.id.get_type()
+    if (
+        type_id.get_class() == h5py.h5t.STRING
+        and not type_id.is_variable_str()
+        and type_id.get_strpad() == h5py.h5t.STR_NULLTERM
+    ):
+        safe = type_id.copy()
+        safe.set_strpad(h5py.h5t.STR_NULLPAD)
+        return safe
+    return type_id
 
 
 def _create_dataset(parent, name, source, shape):
@@ -49,11 +72,36 @@ def _create_dataset(parent, name, source, shape):
         h5py.h5d.create(
             parent.id,
             name.encode("utf-8"),
-            source.id.get_type(),
+            _destination_type(source),
             space,
             dcpl=source.id.get_create_plist(),
         )
     )
+
+
+def _chunks(dataset):
+    """Yield (logical offset, stored size) for each allocated chunk.
+
+    h5py's per-index lookup performs one chunk-index search per call, which
+    is orders of magnitude slower than a single linear iteration on files
+    with many chunks. Fall back to the indexed API on older h5py/HDF5
+    builds or for pathologically high chunk counts.
+    """
+    count = dataset.id.get_num_chunks()
+    iterate = getattr(dataset.id, "chunk_iter", None)
+    if iterate is not None and 0 < count <= MAX_ENUMERATED_CHUNKS:
+        entries = []
+        try:
+            iterate(entries.append)
+        except (RuntimeError, TypeError, NotImplementedError):
+            pass
+        else:
+            for entry in entries:
+                yield entry.chunk_offset, entry.size
+            return
+    for index in range(count):
+        entry = dataset.id.get_chunk_info(index)
+        yield entry.chunk_offset, entry.size
 
 
 def write_rebuilt(manager, target, on_progress):
@@ -134,10 +182,8 @@ def write_rebuilt(manager, target, on_progress):
 
             elements = 1024 if dtype.hasobject else max(1, BLOCK_BYTES // max(1, dtype.itemsize))
             if isinstance(source, h5py.Dataset) and source.chunks is not None:
-                for index in range(source.id.get_num_chunks()):
-                    chunk = source.id.get_chunk_info(index)
-                    offset = chunk.chunk_offset
-                    if raw_chunks and not dtype.hasobject and chunk.size <= BLOCK_BYTES:
+                for offset, stored_size in _chunks(source):
+                    if raw_chunks and not dtype.hasobject and stored_size <= BLOCK_BYTES:
                         mask, data = source.id.read_direct_chunk(offset)
                         destination.id.write_direct_chunk(offset, data, filter_mask=mask)
                         record("chunk", path, offset, mask, hashlib.sha256(data).hexdigest())
