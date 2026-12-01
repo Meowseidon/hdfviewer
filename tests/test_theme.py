@@ -107,6 +107,10 @@ class ThemeUiTests(HiddenTkTestCase):
         buttons = [child for child in bar.winfo_children() if child.winfo_class() == "Menubutton"]
         self.assertEqual(len(buttons), 5)
         self.assertEqual([str(button.cget("background")) for button in buttons], [dark.window] * 5)
+        # Tk's Menubutton only posts a menu that is its own descendant.
+        for button in buttons:
+            menu = root.nametowidget(button.cget("menu"))
+            self.assertEqual(menu.winfo_parent(), button._w)
         file_menu = root.nametowidget(buttons[0].cget("menu"))
         self.assertEqual(str(file_menu.cget("background")), dark.surface)
         self.assertEqual(str(file_menu.cget("foreground")), dark.foreground)

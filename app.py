@@ -146,7 +146,9 @@ class App:
         menubar = ttk.Frame(self.root, style="MenuBar.TFrame", padding=(4, 1))
         menubar.pack(fill="x", side="top")
         ttk.Separator(self.root, orient="horizontal").pack(fill="x", side="top")
-        file_menu = tk.Menu(menubar, tearoff=False)
+
+        file_button = self._add_menu_button(menubar, msg("File"))
+        file_menu = tk.Menu(file_button, tearoff=False)
         file_menu.add_command(label=msg("Open"), accelerator="Ctrl+O", command=self._open_file)
         file_menu.add_command(label=msg("Save"), accelerator="Ctrl+S", command=self._save)
         file_menu.add_command(
@@ -162,13 +164,15 @@ class App:
         )
         file_menu.add_separator()
         file_menu.add_command(label=msg("Exit"), accelerator="Alt+F4", command=self._on_close)
-        self._add_menu_button(menubar, msg("File"), file_menu)
+        file_button.configure(menu=file_menu)
 
-        search_menu = tk.Menu(menubar, tearoff=False)
+        search_button = self._add_menu_button(menubar, msg("Search"))
+        search_menu = tk.Menu(search_button, tearoff=False)
         search_menu.add_command(label=msg("Find..."), command=self._show_find)
-        self._add_menu_button(menubar, msg("Search"), search_menu)
+        search_button.configure(menu=search_menu)
 
-        self._statistics_menu = tk.Menu(menubar, tearoff=False)
+        statistics_button = self._add_menu_button(menubar, msg("Statistics"))
+        self._statistics_menu = tk.Menu(statistics_button, tearoff=False)
         self._statistics_menu.add_command(
             label=msg("Current Page"), command=lambda: self._start_statistics("Current Page")
         )
@@ -181,8 +185,10 @@ class App:
         self._statistics_menu.add_separator()
         self._statistics_menu.add_command(label=msg("Graph..."), command=self._show_graph)
         self._graph_menu_index = self._statistics_menu.index("end")
-        self._add_menu_button(menubar, msg("Statistics"), self._statistics_menu)
-        language_menu = tk.Menu(menubar, tearoff=False)
+        statistics_button.configure(menu=self._statistics_menu)
+
+        language_button = self._add_menu_button(menubar, msg("Language"))
+        language_menu = tk.Menu(language_button, tearoff=False)
         self._language_var = tk.StringVar(self.root, value=get_language())
         for label, language in (("简体中文", "zh_CN"), ("English", "en")):
             language_menu.add_radiobutton(
@@ -191,8 +197,10 @@ class App:
                 value=language,
                 command=lambda code=language: self._change_language(code),
             )
-        self._add_menu_button(menubar, msg("Language"), language_menu)
-        appearance_menu = tk.Menu(menubar, tearoff=False)
+        language_button.configure(menu=language_menu)
+
+        appearance_button = self._add_menu_button(menubar, msg("Appearance"))
+        appearance_menu = tk.Menu(appearance_button, tearoff=False)
         self._theme_var = tk.StringVar(self.root, value=theme.get_mode())
         for label, mode in (
             ("Follow System", "system"),
@@ -205,10 +213,10 @@ class App:
                 value=mode,
                 command=lambda value=mode: self._change_theme(value),
             )
-        self._add_menu_button(menubar, msg("Appearance"), appearance_menu)
+        appearance_button.configure(menu=appearance_menu)
 
-    def _add_menu_button(self, menubar, label, menu):
-        button = tk.Menubutton(menubar, text=label, menu=menu)
+    def _add_menu_button(self, menubar, label):
+        button = tk.Menubutton(menubar, text=label)
         button.pack(side="left")
         return button
 
