@@ -7,6 +7,7 @@ import tksheet
 
 from dataset_statistics import STATISTICS_HIGHLIGHT_KINDS, statistics_mask
 from i18n import error_text, msg, render, subscribe
+from info_view import InfoView
 from localized_ui import messagebox, ttk
 from page_controls import PageControls
 from virtual_scroll import VirtualScroll
@@ -138,7 +139,9 @@ class TablePanel(ttk.Frame):
             lambda: (TABLE_WINDOW_ROWS, TABLE_WINDOW_COLUMNS),
             self._load_scroll_buffer,
         )
-
+        self._info_view = InfoView(table_frame)
+        self._info_visible = False
+        self._show_placeholder()
         self._status_bar = ttk.Label(self, anchor="w", padding=(6, 2))
         self._status_bar.pack(fill="x")
 
@@ -146,6 +149,26 @@ class TablePanel(ttk.Frame):
         self.discard_pending_edits()
         self._hdf = hdf_manager
         self.clear()
+
+    def _show_placeholder(self, rows=None, hint=None):
+        if rows is None:
+            rows = [(None, msg("No Dataset is open."))]
+            hint = msg("Select a Dataset in the HDF structure to view its data.")
+        self._info_view.set_content(rows, hint)
+        if not self._info_visible:
+            self._sheet.grid_remove()
+            self._info_view.grid(row=0, column=0, sticky="nsew")
+            self._info_visible = True
+
+    def show_handoff_summary(self, rows, hint=None):
+        self.clear()
+        self._show_placeholder(rows, hint)
+
+    def _hide_placeholder(self):
+        if self._info_visible:
+            self._info_view.grid_remove()
+            self._sheet.grid(row=0, column=0, sticky="nsew")
+            self._info_visible = False
 
     def clear(self):
         self.sync_to_cache()
@@ -163,6 +186,7 @@ class TablePanel(ttk.Frame):
         self._info_bar.config(text="")
         self._status_bar.config(text="")
         self._virtual_scroll.update()
+        self._show_placeholder()
         self.event_generate("<<GraphViewChanged>>")
 
     def show_dataset(self, ds_path: str):
@@ -177,6 +201,7 @@ class TablePanel(ttk.Frame):
         if self._current_ds_path != normalized_path:
             self.clear_highlight()
         self._modifications_enabled = False
+        self._hide_placeholder()
 
         self._current_ds_path = normalized_path
         info = self._hdf.get_dataset_info(normalized_path)

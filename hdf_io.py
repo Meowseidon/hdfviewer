@@ -11,6 +11,7 @@ from uuid import uuid4
 import h5py
 import numpy as np
 
+from handoff_info import read_handoff_info
 from hdf_clipboard import (
     ClipboardAttribute,
     ClipboardError,
@@ -803,6 +804,13 @@ class HdfManager:
                 "size": data.size if data is not None else ds.size,
                 "is_null": ds.shape is None,
             }
+
+    def read_handoff_info(self) -> dict | None:
+        """Summarize SN handoff metadata from the stored file, or None."""
+        with HDF_IO_LOCK:
+            if self._file is None:
+                return None
+            return read_handoff_info(self._file)
 
     def read_data(self, ds_path: str) -> np.ndarray:
         with HDF_IO_LOCK:

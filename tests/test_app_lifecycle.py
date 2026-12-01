@@ -36,12 +36,20 @@ class _FakeHdf:
     def is_open(self):
         return self.opened_path is not None and not self.closed
 
+    @property
+    def filepath(self):
+        return self.opened_path
+
     def open(self, path):
         self.opened_path = path
         self.closed = False
 
     def close(self):
         self.closed = True
+
+    @staticmethod
+    def read_handoff_info():
+        return None
 
 
 class _FakePanel:
@@ -53,6 +61,9 @@ class _FakePanel:
 
     def load_hdf(self, hdf):
         self.loaded_hdf = hdf
+
+    def show_handoff_summary(self, rows, hint=None):
+        self.summary = (rows, hint)
 
     def set_editing_blocked(self, blocked):
         self.editing_blocked = blocked
@@ -156,6 +167,7 @@ class AppLifecycleTests(unittest.TestCase):
         app._update_statistics_menu_state = lambda: None
         app._update_title = lambda: None
         app._check_dirty_before_action = lambda: "proceed"
+        app._show_initial_summary = lambda: None
         return app
 
     def test_open_file_cancels_background_work_and_continues(self):

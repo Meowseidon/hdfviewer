@@ -13,9 +13,13 @@ class TreePanel(ttk.Frame):
         on_new_group=None,
         on_rename=None,
         can_paste=None,
+        on_group_select=None,
+        on_blank_double_click=None,
     ):
         super().__init__(parent)
         self._on_dataset_select = on_dataset_select
+        self._on_group_select = on_group_select
+        self._on_blank_double_click = on_blank_double_click
         self._on_delete = on_delete
         self._on_copy = on_copy
         self._on_paste = on_paste
@@ -38,6 +42,7 @@ class TreePanel(ttk.Frame):
 
         self.tree.bind("<<TreeviewOpen>>", self._on_node_open)
         self.tree.bind("<<TreeviewSelect>>", self._on_node_select)
+        self.tree.bind("<Double-Button-1>", self._on_double_click)
         self.tree.bind("<Button-3>", self._show_context_menu)
         self.tree.bind("<Delete>", self._delete_selected)
         self.tree.bind("<Control-c>", self._copy_selected)
@@ -250,11 +255,22 @@ class TreePanel(ttk.Frame):
         if not sel:
             return
         tags = self.tree.item(sel[0], "tags")
-        if not tags or "dataset" not in tags:
+        if not tags:
             return
-        ds_path = tags[0]
-        if self._on_dataset_select:
-            self._on_dataset_select(ds_path)
+        if "dataset" in tags:
+            if self._on_dataset_select:
+                self._on_dataset_select(tags[0])
+        elif "group" in tags and self._on_group_select:
+            self._on_group_select(tags[0])
+
+    def _on_double_click(self, event):
+        if self._io_blocked:
+            return
+        if self.tree.identify_row(event.y):
+            return
+        if self._on_blank_double_click:
+            self._on_blank_double_click()
+            return "break"
 
     def set_io_blocked(self, blocked: bool):
         self._io_blocked = bool(blocked)

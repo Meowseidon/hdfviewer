@@ -13,6 +13,7 @@ from association_window import AssociationWindow
 from dataset_statistics import StatisticsCancelled, compute_statistics, validate_statistics_dtype
 from edit_state import EditState
 from find_window import FindWindow
+from handoff_info import summary_rows
 from hdf_clipboard import ClipboardDataset, ClipboardObject
 from hdf_io import HdfManager
 from i18n import error_text, get_language, msg, set_language, subscribe
@@ -123,6 +124,7 @@ class App:
         self._build_menu()
         subscribe(self._language_changed)
         self._build_main_area()
+        self._show_initial_summary()
         self._update_statistics_menu_state()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -225,6 +227,8 @@ class App:
             on_new_group=self._new_group,
             on_rename=self._rename_object,
             can_paste=self._has_clipboard,
+            on_group_select=self._on_group_selected,
+            on_blank_double_click=self._show_handoff_summary,
         )
         self.tree_panel.pack(fill="both", expand=True)
         main_pw.add(left_frame, weight=1)
@@ -367,6 +371,7 @@ class App:
             self._current_ds_path = None
             self.table_panel.load_hdf(self.hdf)
             self.tree_panel.load_hdf(self.hdf)
+            self._show_initial_summary()
             self._update_statistics_menu_state()
             if self._find_window is not None:
                 self._find_window.clear_results(msg("File changed; run a new search."))
@@ -385,6 +390,37 @@ class App:
         self._current_ds_path = self.table_panel.current_dataset
         self._mark_statistics_stale_if_dataset_changed(previous_dataset)
         self._update_statistics_menu_state()
+
+    def _on_group_selected(self, group_path: str):
+        if getattr(self, "_save_active", False):
+            return
+        if not self.table_panel.current_dataset:
+            return
+        previous_dataset = self.table_panel.current_dataset
+        self.table_panel.clear()
+        self._current_ds_path = None
+        self._show_handoff_summary()
+        self._mark_statistics_stale_if_dataset_changed(previous_dataset)
+        self._update_statistics_menu_state()
+
+    def _show_initial_summary(self):
+        if not getattr(self.hdf, "is_open", False):
+            return  # The table panel already shows its neutral placeholder.
+        if not self.table_panel.current_dataset:
+            self._show_handoff_summary()
+
+    def _show_handoff_summary(self):
+        if getattr(self, "_save_active", False):
+            return
+        try:
+            filepath = self.hdf.filepath if self.hdf.is_open else None
+            info = self.hdf.read_handoff_info() if filepath else None
+        except Exception:
+            filepath, info = None, None
+        file_name = Path(filepath).name if filepath else ""
+        rows = summary_rows(info, file_name)
+        hint = msg("Double-click blank space in the HDF structure tree to show this summary again.")
+        self.table_panel.show_handoff_summary(rows, hint)
 
     def _show_repair(self):
         if self._has_background_task():
