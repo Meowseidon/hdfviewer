@@ -6,6 +6,7 @@ large cross-section / flux arrays are never loaded.
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -35,12 +36,13 @@ def extract(path: Path) -> dict:
         info["pho_group_num"] = pho
         info["total_group_num"] = neu + pho
 
-        # 2. SN order: direction count from QuadSets (80 x 4), order = n*(n+2)
+        # 2. SN order: solve N·(N+2) = the QuadSets direction count.
         quad = h5["Angle/QuadSets"]
         direction_num = quad.shape[0]
         info["quad_sets_shape"] = tuple(quad.shape)
         info["direction_num"] = direction_num
-        info["sn_order"] = direction_num * (direction_num + 2)
+        root = math.isqrt(direction_num + 1)
+        info["sn_order"] = root - 1 if root * root == direction_num + 1 else None
 
         # 3. P order from ScatterXS metadata only (never read values)
         xs = h5["CrossSection/ScatterInfo/ScatterXS"]

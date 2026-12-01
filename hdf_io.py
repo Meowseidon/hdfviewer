@@ -63,6 +63,12 @@ class HdfManager:
         self._staged_counter = 0
         # Actual file path -> current tree path, for unsaved renames.
         self._renamed: dict[str, str] = {}
+        self._handoff_cache_key: tuple[str | None, int, int] | None = None
+        self._handoff_cache: dict | None = None
+
+    def _clear_handoff_cache(self):
+        self._handoff_cache_key = None
+        self._handoff_cache = None
 
     def open(self, path: str):
         with HDF_IO_LOCK:
@@ -80,6 +86,7 @@ class HdfManager:
             self._staged.clear()
             self._staged_counter = 0
             self._renamed.clear()
+            self._clear_handoff_cache()
 
     def close(self):
         with HDF_IO_LOCK:
@@ -93,6 +100,7 @@ class HdfManager:
                 self._staged.clear()
                 self._staged_counter = 0
                 self._renamed.clear()
+            self._clear_handoff_cache()
 
     @property
     def is_open(self) -> bool:
@@ -805,12 +813,30 @@ class HdfManager:
                 "is_null": ds.shape is None,
             }
 
+    def _handoff_file_key(self) -> tuple[str, int, int] | None:
+        """Path, mtime and size of the open file, for the summary cache."""
+        path = self._path
+        if not path:
+            return None
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return (path, stat.st_mtime_ns, stat.st_size)
+
     def read_handoff_info(self) -> dict | None:
         """Summarize SN handoff metadata from the stored file, or None."""
         with HDF_IO_LOCK:
             if self._file is None:
                 return None
-            return read_handoff_info(self._file)
+            key = self._handoff_file_key()
+            if key is not None and key == self._handoff_cache_key:
+                return self._handoff_cache
+            info = read_handoff_info(self._file)
+            if key is not None:
+                self._handoff_cache_key = key
+                self._handoff_cache = info
+            return info
 
     def read_data(self, ds_path: str) -> np.ndarray:
         with HDF_IO_LOCK:
@@ -992,6 +1018,7 @@ class HdfManager:
     def _drop_clean_cache(self):
         # Release full arrays after Save and invalidate hard-link alias snapshots.
         self._cache = {path: data for path, data in self._cache.items() if path in self._dirty}
+        self._clear_handoff_cache()
 
     @contextmanager
     def _writable_file(self):
@@ -1281,6 +1308,7 @@ class HdfManager:
                 self._staged.clear()
                 self._renamed.clear()
                 self._staged_counter = 0
+                self._clear_handoff_cache()
             return {
                 "path": str(target),
                 "before_bytes": total,

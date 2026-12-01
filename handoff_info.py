@@ -81,19 +81,26 @@ def _mesh_geometry(dataset: h5py.Dataset) -> dict:
     if min(result["axis_counts"]) == 0:
         return result
 
-    linear = np.empty(dataset.shape[0], dtype=np.int64)
+    # Compare each block against its expected positions instead of building a
+    # full-length index array, so large meshes stay within one chunk of memory.
+    nx, ny = len(uniques[0]), len(uniques[1])
+    x_fastest = True
     position = 0
     for block in _iter_coord_chunks(dataset):
         size = block.shape[0]
+        if size == 0:
+            continue
         indices = [
             np.searchsorted(uniques[axis], np.round(block[:, axis * 2], 9))
             for axis in range(3)
         ]
-        linear[position : position + size] = indices[0] + indices[1] * len(uniques[0]) + indices[2] * (
-            len(uniques[0]) * len(uniques[1])
-        )
+        actual = indices[0] + indices[1] * nx + indices[2] * (nx * ny)
+        expected = np.arange(position, position + size, dtype=actual.dtype)
+        if not np.array_equal(actual, expected):
+            x_fastest = False
+            break
         position += size
-    result["x_fastest"] = bool(np.array_equal(linear, np.arange(dataset.shape[0])))
+    result["x_fastest"] = bool(x_fastest and position == dataset.shape[0])
     return result
 
 
@@ -140,16 +147,20 @@ def read_handoff_info(h5: h5py.File) -> dict | None:
         ("QuadSets", _order_from_directions(quad_rows)),
     ]
     info["sn_order_sources"] = order_sources
-    derived = [order for _, order in order_sources if order is not None]
-    if derived and all(order == derived[0] for order in derived):
-        info["sn_order"] = derived[0]
-        info["sn_order_consistent"] = True
-    else:
-        info["sn_order"] = derived[0] if derived else None
-        info["sn_order_consistent"] = False
-    info["sn_order_matches_directions"] = (
-        info["sn_order"] is not None
-        and info["sn_order"] * (info["sn_order"] + 2) == quad_rows
+    raw_sources = {
+        "SnOrder": declared_sn,
+        "DirectionNum": direction_declared,
+        "QuadSets": quad_rows,
+    }
+    # A source that is present but cannot be parsed still makes the order
+    # inconsistent; dropping it silently would let bad metadata pass.
+    present = [order for name, order in order_sources if raw_sources[name] is not None]
+    derived = [order for order in present if order is not None]
+    info["sn_order"] = derived[0] if derived else None
+    info["sn_order_consistent"] = (
+        bool(present)
+        and len(derived) == len(present)
+        and all(order == derived[0] for order in derived)
     )
 
     xs = h5["CrossSection/ScatterInfo/ScatterXS"]
@@ -252,7 +263,7 @@ def _material_count(dataset: h5py.Dataset, kind: str, p_order: int | None) -> in
         return None
     last = dataset.shape[-1]
     if kind == "moments":
-        if not p_order or p_order < 0:
+        if p_order is None or p_order < 0:
             return None
         return last // (p_order + 1) if last % (p_order + 1) == 0 else None
     return last
@@ -432,11 +443,19 @@ def _sn_order_rows(info: dict) -> list[tuple]:
                 None,
             )
         ]
+    raw_counts = {
+        "SnOrder": info["declared_sn_order"],
+        "DirectionNum": info["declared_direction_num"],
+        "QuadSets": info["direction_num"],
+    }
     rows: list[tuple] = [(msg("SN order:"), msg("inconsistent"), None, None)]
     for name, order in info["sn_order_sources"]:
         value = msg("unknown") if order is None else _number(order)
         style = None if order == info["sn_order"] else "error"
-        rows.append((f"{name}:", value, None, style, True))
+        note = None
+        if order is None and raw_counts.get(name) is not None:
+            note = msg("(declared {0})", _number(raw_counts[name]))
+        rows.append((f"{name}:", value, note, style, True))
     return rows
 
 

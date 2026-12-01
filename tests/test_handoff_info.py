@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,7 +6,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from handoff_info import summary_rows
+from handoff_info import _mesh_geometry, summary_rows
 from hdf_io import HdfManager
 
 
@@ -152,6 +153,72 @@ class HandoffInfoTests(unittest.TestCase):
         self.assertEqual((str(flagged["QuadSets:"][1]), flagged["QuadSets:"][3]), ("2", "error"))
         self.assertEqual((str(flagged["SnOrder:"][1]), flagged["SnOrder:"][3]), ("6", None))
         self.assertTrue(flagged["SnOrder:"][4])
+
+    def test_unparseable_direction_count_makes_sn_order_inconsistent(self):
+        mismatch = Path(self.directory.name) / "sn_bad_direction.hdf"
+        _write_handoff(mismatch)
+        with h5py.File(mismatch, "a") as hdf:
+            del hdf["Angle/DirectionNum"]
+            hdf["Angle/DirectionNum"] = np.array([[10]])
+        self.manager.open(str(mismatch))
+        info = self.manager.read_handoff_info()
+        self.assertFalse(info["sn_order_consistent"])
+        self.assertEqual(info["sn_order"], 2)
+        self.assertEqual(
+            info["sn_order_sources"],
+            [("SnOrder", 2), ("DirectionNum", None), ("QuadSets", 2)],
+        )
+
+        rows = summary_rows(info, "sn_bad_direction.hdf")
+        flagged = {str(row[0]): row for row in rows if row[0] is not None}
+        self.assertEqual(str(flagged["SN order:"][1]), "inconsistent")
+        self.assertEqual(
+            (str(flagged["DirectionNum:"][1]), flagged["DirectionNum:"][3]),
+            ("unknown", "error"),
+        )
+        self.assertEqual(str(flagged["DirectionNum:"][2]), "(declared 10)")
+
+    def test_p0_scatter_xs_participates_in_material_count(self):
+        p0 = Path(self.directory.name) / "p0.hdf"
+        _write_handoff(p0)
+        with h5py.File(p0, "a") as hdf:
+            del hdf["CrossSection/ScatterInfo/ScatterXS"]
+            hdf.create_dataset("CrossSection/ScatterInfo/ScatterXS", data=np.zeros((4, 4, 2)))
+        self.manager.open(str(p0))
+        info = self.manager.read_handoff_info()
+        self.assertEqual(info["p_order"], 0)
+        self.assertIn({"path": "ScatterXS", "count": 2}, info["material_evidence"]["entries"])
+        self.assertTrue(info["material_evidence"]["agrees"])
+
+    def test_mesh_ordering_check_spans_multiple_blocks(self):
+        mesh_path = Path(self.directory.name) / "mesh.h5"
+        nx = ny = 257  # 66,049 rows, so the scan crosses the chunk-size boundary.
+        ordered = np.array(
+            [
+                [0.0, 0.0, 1.0, float(x), x + 0.5, float(y), y + 0.5, 0.0, 1.0]
+                for y in range(ny)
+                for x in range(nx)
+            ],
+            dtype="f8",
+        )
+        with h5py.File(mesh_path, "w") as hdf:
+            geometry = _mesh_geometry(hdf.create_dataset("MeshSize", data=ordered))
+        self.assertEqual(geometry["axis_counts"], (nx, ny, 1))
+        self.assertTrue(geometry["x_fastest"])
+
+        swapped = ordered[:, [0, 1, 2, 5, 6, 3, 4, 7, 8]]
+        with h5py.File(mesh_path, "w") as hdf:
+            geometry = _mesh_geometry(hdf.create_dataset("MeshSize", data=swapped))
+        self.assertFalse(geometry["x_fastest"])
+
+    def test_handoff_summary_is_cached_until_the_file_changes(self):
+        self.manager.open(str(self.path))
+        first = self.manager.read_handoff_info()
+        self.assertIs(self.manager.read_handoff_info(), first)
+
+        stat = self.path.stat()
+        os.utime(self.path, (stat.st_atime, stat.st_mtime + 1))
+        self.assertIsNot(self.manager.read_handoff_info(), first)
 
     def test_post_risk_rows_only_include_lines_wider_than_one_thousand(self):
         risky = Path(self.directory.name) / "post_risk.hdf"

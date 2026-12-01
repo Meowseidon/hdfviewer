@@ -246,6 +246,7 @@ Present => 存在
 Absent => 不存在
 (neutron {0} + photon {1}) => （中子 {0} + 光子 {1}）
 (directions {0}) => （方向数 {0}）
+(declared {0}) => （声明 {0}）
 ({0} moments) => （{0} 个矩）
 Copy Relative Path => 复制相对路径
 Copied relative path: {0} => 已复制相对路径：{0}
