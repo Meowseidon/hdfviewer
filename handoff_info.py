@@ -7,6 +7,8 @@ from the file as stored on disk, so unsaved structural edits are not reflected.
 
 from __future__ import annotations
 
+import math
+
 import h5py
 import numpy as np
 
@@ -150,6 +152,16 @@ def read_handoff_info(h5: h5py.File) -> dict | None:
     sources = sorted(h5["Sources"].keys()) if "Sources" in h5 else []
     info["sources_datasets"] = sources
     info["sources_has_five"] = len(sources) == 5
+
+    processor_num = (
+        [int(value) for value in np.asarray(h5["Input/Acceleration/ProcessorNum"][()]).ravel()]
+        if "Input/Acceleration/ProcessorNum" in h5
+        else None
+    )
+    info["processor_num"] = processor_num
+    info["thread_count"] = (
+        math.prod(processor_num) if processor_num and all(v > 0 for v in processor_num) else None
+    )
     return info
 
 
@@ -241,4 +253,12 @@ def summary_rows(info: dict | None, file_name: str) -> list[tuple]:
         )
     )
     rows.append((msg("Material count:"), _number(info["material_num"])))
+    if info.get("processor_num") is not None:
+        dims = ", ".join(str(value) for value in info["processor_num"])
+        if info["thread_count"] is not None:
+            rows.append(
+                (msg("Thread count:"), msg("{0}  ({1})", _number(info["thread_count"]), dims))
+            )
+        else:
+            rows.append((msg("Thread count:"), msg("unknown ({0})", dims)))
     return rows

@@ -17,6 +17,7 @@ def _write_handoff(path: Path) -> None:
         transport.create_dataset("ScatterDegree", data=[[2]])
         hdf.create_dataset("Input/General/MaterialNum", data=[[2]])
         hdf.create_dataset("Input/General/FCMethod", data=np.array([[b"y", b"e", b"s"]]))
+        hdf.create_dataset("Input/Acceleration/ProcessorNum", data=[[2, 2, 4]])
         hdf.create_dataset("Angle/QuadSets", data=np.zeros((8, 4)))
         hdf.create_dataset("CrossSection/ScatterInfo/ScatterXS", data=np.zeros((4, 4, 6)))
         hdf.create_dataset("Geometry/MeshNum", data=[[2, 2, 2, 8]])
@@ -65,6 +66,8 @@ class HandoffInfoTests(unittest.TestCase):
         self.assertTrue(info["sources_has_five"])
         self.assertEqual(info["bounds"]["xmax"], 1.5)
         self.assertEqual(info["bounds"]["zmax"], 2.0)
+        self.assertEqual(info["processor_num"], [2, 2, 4])
+        self.assertEqual(info["thread_count"], 16)
 
     def test_non_handoff_file_returns_none(self):
         plain = Path(self.directory.name) / "plain.h5"
@@ -88,6 +91,7 @@ class HandoffInfoTests(unittest.TestCase):
             "First-collision source switch (FCMethod):",
             "First-collision source arrays:",
             "Material count:",
+            "Thread count:",
         ):
             self.assertIn(expected, labels)
 
