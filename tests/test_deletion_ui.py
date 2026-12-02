@@ -41,6 +41,9 @@ class DeletionUiTests(HiddenTkTestCase):
         self.app._find_window = None
         self.app._statistics_window = None
         self.app._current_ds_path = None
+        # This minimal fixture exercises deletion and saving. Summary worker
+        # lifecycle and refresh behavior are covered by AsyncHandoffTests.
+        self.app._show_initial_summary = lambda: None
         self.app.status_label = tk.Label(self.app.root)
         self.app.tree_panel = TreePanel(
             self.app.root,

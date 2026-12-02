@@ -398,7 +398,6 @@ def _apply_styles(root):
     style.configure("TPanedwindow", background=p.window)
     style.configure("Sash", background=p.border, lightcolor=p.border, darkcolor=p.border)
     style.configure("TSeparator", background=p.border)
-    style.configure("MenuBar.TFrame", background=p.window)
     style.configure(
         "Treeview",
         background=p.surface,

@@ -4,14 +4,14 @@ import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from threading import RLock
+from threading import Event, RLock
 from typing import Any
 from uuid import uuid4
 
 import h5py
 import numpy as np
 
-from handoff_info import read_handoff_info
+from handoff_info import HandoffCancelled, read_handoff_info
 from hdf_clipboard import (
     ClipboardAttribute,
     ClipboardError,
@@ -824,15 +824,43 @@ class HdfManager:
             return None
         return (path, stat.st_mtime_ns, stat.st_size)
 
-    def read_handoff_info(self) -> dict | None:
-        """Summarize SN handoff metadata from the stored file, or None."""
+    def cached_handoff_info(self) -> tuple[bool, dict | None]:
+        """Return a valid cached summary without scanning Dataset contents."""
         with HDF_IO_LOCK:
+            key = self._handoff_file_key()
+            hit = self._file is not None and key is not None and key == self._handoff_cache_key
+            return hit, self._handoff_cache if hit else None
+
+    def read_handoff_info(self, *, cancel_event: Event | None = None) -> dict | None:
+        """Read a cancellable snapshot without holding the application I/O lock.
+
+        h5py serializes its individual HDF calls. The managed read handle is
+        shared rather than reopened, so saving/closing can invalidate it without
+        an extra reader retaining a lock on the source file. Publish the cache
+        only if that same handle and file signature are still current.
+        """
+        with HDF_IO_LOCK:
+            if cancel_event is not None and cancel_event.is_set():
+                raise HandoffCancelled()
             if self._file is None:
                 return None
+            source = self._file
             key = self._handoff_file_key()
             if key is not None and key == self._handoff_cache_key:
                 return self._handoff_cache
-            info = read_handoff_info(self._file)
+        try:
+            info = read_handoff_info(source, cancel_event=cancel_event)
+        except Exception:
+            if cancel_event is not None and cancel_event.is_set():
+                raise HandoffCancelled() from None
+            raise
+        with HDF_IO_LOCK:
+            if (
+                (cancel_event is not None and cancel_event.is_set())
+                or source is not self._file
+                or key != self._handoff_file_key()
+            ):
+                raise HandoffCancelled()
             if key is not None:
                 self._handoff_cache_key = key
                 self._handoff_cache = info

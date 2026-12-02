@@ -1,12 +1,14 @@
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import h5py
 import numpy as np
 
-from handoff_info import _mesh_geometry, summary_rows
+from handoff_info import HandoffCancelled, _mesh_geometry, summary_rows
 from hdf_io import HdfManager
 
 
@@ -182,6 +184,7 @@ class HandoffInfoTests(unittest.TestCase):
         p0 = Path(self.directory.name) / "p0.hdf"
         _write_handoff(p0)
         with h5py.File(p0, "a") as hdf:
+            hdf["Input/TransportControls/ScatterDegree"][...] = 0
             del hdf["CrossSection/ScatterInfo/ScatterXS"]
             hdf.create_dataset("CrossSection/ScatterInfo/ScatterXS", data=np.zeros((4, 4, 2)))
         self.manager.open(str(p0))
@@ -189,6 +192,44 @@ class HandoffInfoTests(unittest.TestCase):
         self.assertEqual(info["p_order"], 0)
         self.assertIn({"path": "ScatterXS", "count": 2}, info["material_evidence"]["entries"])
         self.assertTrue(info["material_evidence"]["agrees"])
+
+    def test_bad_material_declaration_does_not_change_p_or_scatter_material_evidence(self):
+        with h5py.File(self.path, "r+") as hdf:
+            hdf["Input/General/MaterialNum"][...] = 3
+        self.manager.open(str(self.path))
+        info = self.manager.read_handoff_info()
+        self.assertEqual(info["p_order"], 2)
+        self.assertEqual(info["p_moment_num"], 9)
+        self.assertTrue(info["p_order_consistent"])
+        self.assertIn({"path": "ScatterXS", "count": 2}, info["material_evidence"]["entries"])
+        self.assertEqual(info["material_evidence"]["majority"], 2)
+
+    def test_conflicting_p_sources_are_shown_explicitly(self):
+        with h5py.File(self.path, "r+") as hdf:
+            hdf["Input/TransportControls/ScatterDegree"][...] = 1
+        self.manager.open(str(self.path))
+        info = self.manager.read_handoff_info()
+        self.assertIsNone(info["p_order"])
+        self.assertIsNone(info["p_moment_num"])
+        self.assertFalse(info["p_order_consistent"])
+        self.assertEqual(info["p_order_sources"], [("ScatterDegree", 1), ("ScatterXS", 2)])
+        rows = summary_rows(info, self.path.name)
+        flagged = {str(row[0]): row for row in rows if row[0] is not None}
+        self.assertEqual((str(flagged["P order:"][1]), flagged["P order:"][3]), ("inconsistent", "error"))
+        self.assertEqual(str(flagged["ScatterDegree:"][1]), "1")
+        # ScatterXS appears once as a P source and again as material evidence.
+        self.assertIn(
+            ("ScatterXS:", "2", "error"),
+            [(str(row[0]), str(row[1]), row[3]) for row in rows if row[0] is not None],
+        )
+
+    def test_inferred_p_is_not_reused_as_independent_scatter_material_evidence(self):
+        with h5py.File(self.path, "r+") as hdf:
+            del hdf["Input/TransportControls/ScatterDegree"]
+        self.manager.open(str(self.path))
+        info = self.manager.read_handoff_info()
+        self.assertEqual(info["p_order"], 2)
+        self.assertNotIn("ScatterXS", [entry["path"] for entry in info["material_evidence"]["entries"]])
 
     def test_mesh_ordering_check_spans_multiple_blocks(self):
         mesh_path = Path(self.directory.name) / "mesh.h5"
@@ -213,12 +254,69 @@ class HandoffInfoTests(unittest.TestCase):
 
     def test_handoff_summary_is_cached_until_the_file_changes(self):
         self.manager.open(str(self.path))
+        self.assertEqual(self.manager.cached_handoff_info(), (False, None))
         first = self.manager.read_handoff_info()
+        self.assertEqual(self.manager.cached_handoff_info(), (True, first))
         self.assertIs(self.manager.read_handoff_info(), first)
 
         stat = self.path.stat()
         os.utime(self.path, (stat.st_atime, stat.st_mtime + 1))
+        self.assertEqual(self.manager.cached_handoff_info(), (False, None))
         self.assertIsNot(self.manager.read_handoff_info(), first)
+
+    def test_cancelling_mesh_scan_stops_before_the_next_read(self):
+        cancel = threading.Event()
+        original = h5py.Dataset.__getitem__
+        reads = []
+
+        def read(dataset, selection):
+            data = original(dataset, selection)
+            reads.append(selection)
+            cancel.set()
+            return data
+
+        with h5py.File(self.path, "r") as hdf, patch.object(h5py.Dataset, "__getitem__", read):
+            with self.assertRaises(HandoffCancelled):
+                _mesh_geometry(hdf["Geometry/MeshSize"], cancel)
+        self.assertEqual(len(reads), 1)
+
+    def test_late_summary_cannot_replace_the_new_files_cache(self):
+        self.manager.open(str(self.path))
+        entered, release = threading.Event(), threading.Event()
+        original = self.manager.read_handoff_info
+        from handoff_info import read_handoff_info
+
+        results = []
+
+        def delayed(source, **kwargs):
+            info = read_handoff_info(source, **kwargs)
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Test did not release summary")
+            return info
+
+        def worker():
+            try:
+                original()
+            except HandoffCancelled:
+                results.append("cancelled")
+
+        other = Path(self.directory.name) / "plain.h5"
+        _write_plain(other)
+        with patch("hdf_io.read_handoff_info", side_effect=delayed):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.manager.open(str(other))
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, ["cancelled"])
+        self.assertEqual(self.manager.cached_handoff_info(), (False, None))
+        self.assertIsNone(self.manager.read_handoff_info())
+        self.assertEqual(self.manager.cached_handoff_info(), (True, None))
 
     def test_post_risk_rows_only_include_lines_wider_than_one_thousand(self):
         risky = Path(self.directory.name) / "post_risk.hdf"

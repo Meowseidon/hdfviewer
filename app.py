@@ -15,7 +15,7 @@ from association_window import AssociationWindow
 from dataset_statistics import StatisticsCancelled, compute_statistics, validate_statistics_dtype
 from edit_state import EditState
 from find_window import FindWindow
-from handoff_info import summary_rows
+from handoff_info import HandoffCancelled, summary_rows
 from hdf_clipboard import ClipboardDataset, ClipboardObject
 from hdf_io import HdfManager
 from i18n import error_text, get_language, msg, set_language, subscribe
@@ -61,6 +61,13 @@ class _StatisticsJob:
     scope: str
     page_indices: tuple[int, ...]
     data: object
+    cancel_event: threading.Event
+
+
+@dataclass
+class _HandoffJob:
+    file_generation: int
+    file_path: str
     cancel_event: threading.Event
 
 
@@ -118,6 +125,9 @@ class App:
         self._statistics_generation = 0
         self._statistics_active: _StatisticsJob | None = None
         self._statistics_thread: threading.Thread | None = None
+        self._summary_queue = Queue()
+        self._summary_active: _HandoffJob | None = None
+        self._summary_thread: threading.Thread | None = None
         self._background_editing_blocked = False
         self._background_poll_id = None
         self._save_active = False
@@ -141,14 +151,8 @@ class App:
         self.root.dnd_bind("<<Drop>>", self._on_file_drop)
 
     def _build_menu(self):
-        # Windows cannot recolour Tk's native menu bar, so the bar is drawn
-        # with ttk widgets while the popup menus stay standard tk.Menu.
-        menubar = ttk.Frame(self.root, style="MenuBar.TFrame", padding=(4, 1))
-        menubar.pack(fill="x", side="top")
-        ttk.Separator(self.root, orient="horizontal").pack(fill="x", side="top")
-
-        file_button = self._add_menu_button(menubar, msg("File"))
-        file_menu = tk.Menu(file_button, tearoff=False)
+        menubar = tk.Menu(self.root, tearoff=False)
+        file_menu = tk.Menu(menubar, tearoff=False)
         file_menu.add_command(label=msg("Open"), accelerator="Ctrl+O", command=self._open_file)
         file_menu.add_command(label=msg("Save"), accelerator="Ctrl+S", command=self._save)
         file_menu.add_command(
@@ -164,15 +168,13 @@ class App:
         )
         file_menu.add_separator()
         file_menu.add_command(label=msg("Exit"), accelerator="Alt+F4", command=self._on_close)
-        file_button.configure(menu=file_menu)
+        menubar.add_cascade(label=msg("File"), menu=file_menu, underline=0)
 
-        search_button = self._add_menu_button(menubar, msg("Search"))
-        search_menu = tk.Menu(search_button, tearoff=False)
+        search_menu = tk.Menu(menubar, tearoff=False)
         search_menu.add_command(label=msg("Find..."), command=self._show_find)
-        search_button.configure(menu=search_menu)
+        menubar.add_cascade(label=msg("Search"), menu=search_menu, underline=0)
 
-        statistics_button = self._add_menu_button(menubar, msg("Statistics"))
-        self._statistics_menu = tk.Menu(statistics_button, tearoff=False)
+        self._statistics_menu = tk.Menu(menubar, tearoff=False)
         self._statistics_menu.add_command(
             label=msg("Current Page"), command=lambda: self._start_statistics("Current Page")
         )
@@ -185,10 +187,9 @@ class App:
         self._statistics_menu.add_separator()
         self._statistics_menu.add_command(label=msg("Graph..."), command=self._show_graph)
         self._graph_menu_index = self._statistics_menu.index("end")
-        statistics_button.configure(menu=self._statistics_menu)
+        menubar.add_cascade(label=msg("Statistics"), menu=self._statistics_menu, underline=1)
 
-        language_button = self._add_menu_button(menubar, msg("Language"))
-        language_menu = tk.Menu(language_button, tearoff=False)
+        language_menu = tk.Menu(menubar, tearoff=False)
         self._language_var = tk.StringVar(self.root, value=get_language())
         for label, language in (("简体中文", "zh_CN"), ("English", "en")):
             language_menu.add_radiobutton(
@@ -197,10 +198,9 @@ class App:
                 value=language,
                 command=lambda code=language: self._change_language(code),
             )
-        language_button.configure(menu=language_menu)
+        menubar.add_cascade(label=msg("Language"), menu=language_menu, underline=0)
 
-        appearance_button = self._add_menu_button(menubar, msg("Appearance"))
-        appearance_menu = tk.Menu(appearance_button, tearoff=False)
+        appearance_menu = tk.Menu(menubar, tearoff=False)
         self._theme_var = tk.StringVar(self.root, value=theme.get_mode())
         for label, mode in (
             ("Follow System", "system"),
@@ -213,12 +213,8 @@ class App:
                 value=mode,
                 command=lambda value=mode: self._change_theme(value),
             )
-        appearance_button.configure(menu=appearance_menu)
-
-    def _add_menu_button(self, menubar, label):
-        button = tk.Menubutton(menubar, text=label)
-        button.pack(side="left")
-        return button
+        menubar.add_cascade(label=msg("Appearance"), menu=appearance_menu, underline=0)
+        self.root.configure(menu=menubar)
 
     def _change_language(self, language):
         try:
@@ -435,6 +431,7 @@ class App:
             self.status_label.config(text=msg("Opened: {0}", filepath))
         except Exception as e:
             messagebox.showerror(msg("Error"), msg("Failed to open file:\n{0}", e))
+            self._show_initial_summary()
 
     def _on_dataset_selected(self, ds_path: str):
         if getattr(self, "_save_active", False):
@@ -466,19 +463,87 @@ class App:
     def _show_handoff_summary(self):
         if getattr(self, "_save_active", False):
             return
+        filepath = self.hdf.filepath if self.hdf.is_open else None
+        if not filepath:
+            return
+        cached, info = self.hdf.cached_handoff_info()
+        if cached:
+            self._display_handoff_summary(filepath, info)
+            return
+        self._display_handoff_summary(filepath, None, loading=True)
+        if self._summary_active is not None:
+            return
+        job = _HandoffJob(self._file_generation, filepath, threading.Event())
+        self._summary_active = job
+        self._summary_thread = threading.Thread(
+            target=self._run_handoff_worker,
+            args=(job,),
+            name="hdfviewer-summary",
+            daemon=True,
+        )
         try:
-            filepath = self.hdf.filepath if self.hdf.is_open else None
-            info = self.hdf.read_handoff_info() if filepath else None
-        except Exception:
-            filepath, info = None, None
+            self._summary_thread.start()
+        except Exception as exc:
+            self._summary_queue.put((job, "error", error_text(exc)))
+        self._ensure_background_poll()
+
+    def _display_handoff_summary(self, filepath, info, *, loading=False, error=None):
         file_name = Path(filepath).name if filepath else ""
         try:
             file_size = os.path.getsize(filepath) if filepath else None
         except OSError:
             file_size = None
         rows = summary_rows(info, file_name, file_size)
+        if loading:
+            rows[0] = (None, msg("Reading SN handoff summary..."))
+        elif error is not None:
+            rows[0] = (None, msg("Cannot read SN handoff summary: {0}", error))
         hint = msg("Double-click blank space in the HDF structure tree to show this summary again.")
         self.table_panel.show_handoff_summary(rows, hint)
+        self._current_ds_path = None
+
+    def _run_handoff_worker(self, job):
+        try:
+            info = self.hdf.read_handoff_info(cancel_event=job.cancel_event)
+            event = (job, "complete", info)
+        except HandoffCancelled:
+            event = (job, "cancelled", None)
+        except Exception as exc:
+            event = (job, "error", error_text(exc))
+        self._summary_queue.put(event)
+
+    def _handle_handoff_event(self, event):
+        job, kind, result = event
+        if job is not self._summary_active:
+            return
+        self._summary_active = None
+        self._summary_thread = None
+        if (
+            self._closing
+            or job.cancel_event.is_set()
+            or job.file_generation != self._file_generation
+            or job.file_path != self.hdf.filepath
+            or self.table_panel.current_dataset is not None
+            or self._save_active
+        ):
+            return
+        if kind == "cancelled":
+            # A signature change during the scan invalidates the snapshot even
+            # when no UI action cancelled it. Retry the current source instead
+            # of mistaking a discarded result for missing SN metadata.
+            self._show_handoff_summary()
+        else:
+            self._display_handoff_summary(
+                job.file_path, result if kind == "complete" else None,
+                error=result if kind == "error" else None,
+            )
+
+    def _cancel_handoff_summary(self):
+        job = getattr(self, "_summary_active", None)
+        if job is not None:
+            job.cancel_event.set()
+        self._summary_active = None
+        self._summary_thread = None
 
     def _on_summary_activate(self, ds_path: str):
         """Open the Dataset a summary row points at, as a structure-tree click would."""
@@ -1288,11 +1353,19 @@ class App:
             except Empty:
                 break
             self._handle_statistics_event(event)
+        for _ in range(200):
+            try:
+                event = self._summary_queue.get_nowait()
+            except Empty:
+                break
+            self._handle_handoff_event(event)
 
         if (
             self._has_background_task()
             or not self._search_queue.empty()
             or not self._statistics_queue.empty()
+            or self._summary_active is not None
+            or not self._summary_queue.empty()
         ):
             self._ensure_background_poll()
 
@@ -1309,6 +1382,7 @@ class App:
 
     def _cancel_background_tasks(self):
         """Invalidate running work without waiting on the Tk event loop."""
+        self._cancel_handoff_summary()
         self._search_generation += 1
         self._statistics_generation += 1
 
@@ -1344,12 +1418,15 @@ class App:
                 self.status_label.config(text=msg("Nothing to save"))
                 return
             dirty = self.state.dirty_datasets
+            self._cancel_handoff_summary()
             self.hdf.save(datasets=dirty)
             self.state.mark_clean()
             self._update_title()
             self.status_label.config(text=msg("Saved"))
         except Exception as e:
             messagebox.showerror(msg("Save Error"), error_text(e))
+        finally:
+            self._show_initial_summary()
 
     def _save_as(self):
         if getattr(self, "_save_active", False):
@@ -1366,6 +1443,7 @@ class App:
         try:
             self.table_panel.sync_to_cache()
             dirty = self.state.dirty_datasets
+            self._cancel_handoff_summary()
             self.hdf.save(target_path=filepath, datasets=dirty)
             self.state.open(self.hdf.filepath)
             self.state.mark_clean()
@@ -1373,6 +1451,8 @@ class App:
             self.status_label.config(text=msg("Saved as: {0}", filepath))
         except Exception as e:
             messagebox.showerror(msg("Save Error"), error_text(e))
+        finally:
+            self._show_initial_summary()
 
     def _save_rebuilt(self):
         self._start_rebuilt_save()
@@ -1404,6 +1484,7 @@ class App:
         except Exception as exc:
             messagebox.showerror(msg("Save Error"), error_text(exc), parent=self.root)
             return
+        self._cancel_handoff_summary()
         self._save_active = True
         self._save_progress = msg("Preparing to save and rebuild...")
         self._save_queue = Queue()
@@ -1474,6 +1555,7 @@ class App:
             messagebox.showerror(msg("Save Error"), result, parent=self.root)
         self._update_title()
         self._update_statistics_menu_state()
+        self._show_initial_summary()
 
     def _on_close(self):
         if getattr(self, "_save_active", False):
@@ -1519,10 +1601,12 @@ class App:
             try:
                 self.table_panel.sync_to_cache()
                 dirty = self.state.dirty_datasets
+                self._cancel_handoff_summary()
                 self.hdf.save(datasets=dirty)
                 self.state.mark_clean()
             except Exception as e:
                 messagebox.showerror(msg("Save Error"), error_text(e))
+                self._show_initial_summary()
                 return "cancel"
         return "proceed"
 

@@ -8,6 +8,7 @@ from the file as stored on disk, so unsaved structural edits are not reflected.
 from __future__ import annotations
 
 import math
+from threading import Event
 
 import h5py
 import numpy as np
@@ -31,6 +32,15 @@ _CHUNK_ROWS = 1 << 16
 _ENABLED_WORDS = frozenset({"y", "yes", "true", "1"})
 
 
+class HandoffCancelled(Exception):
+    """The summary's source was closed, replaced, or explicitly cancelled."""
+
+
+def _check_cancelled(cancel_event: Event | None):
+    if cancel_event is not None and cancel_event.is_set():
+        raise HandoffCancelled()
+
+
 def _scalar(h5: h5py.File, path: str) -> int:
     return int(np.asarray(h5[path][()]).ravel()[0])
 
@@ -42,12 +52,13 @@ def _text(value) -> str:
     return str(raw).strip()
 
 
-def _iter_coord_chunks(dataset: h5py.Dataset):
+def _iter_coord_chunks(dataset: h5py.Dataset, cancel_event: Event | None = None):
     for start in range(0, dataset.shape[0], _CHUNK_ROWS):
+        _check_cancelled(cancel_event)
         yield np.asarray(dataset[start : start + _CHUNK_ROWS, MESH_COORD_COLUMNS])
 
 
-def _mesh_geometry(dataset: h5py.Dataset) -> dict:
+def _mesh_geometry(dataset: h5py.Dataset, cancel_event: Event | None = None) -> dict:
     """Stream the coordinate columns to get bounds and verify x-fastest order."""
     result = {
         "bounds": None,
@@ -60,7 +71,7 @@ def _mesh_geometry(dataset: h5py.Dataset) -> dict:
     lo = np.full(3, np.inf)
     hi = np.full(3, -np.inf)
     uniques = [np.empty(0)] * 3
-    for block in _iter_coord_chunks(dataset):
+    for block in _iter_coord_chunks(dataset, cancel_event):
         if block.size == 0:
             continue
         lo = np.minimum(lo, block[:, 0::2].min(axis=0))
@@ -86,7 +97,7 @@ def _mesh_geometry(dataset: h5py.Dataset) -> dict:
     nx, ny = len(uniques[0]), len(uniques[1])
     x_fastest = True
     position = 0
-    for block in _iter_coord_chunks(dataset):
+    for block in _iter_coord_chunks(dataset, cancel_event):
         size = block.shape[0]
         if size == 0:
             continue
@@ -104,8 +115,9 @@ def _mesh_geometry(dataset: h5py.Dataset) -> dict:
     return result
 
 
-def read_handoff_info(h5: h5py.File) -> dict | None:
+def read_handoff_info(h5: h5py.File, *, cancel_event: Event | None = None) -> dict | None:
     """Return the SN handoff summary, or None when the file is not a handoff."""
+    _check_cancelled(cancel_event)
     if not all(path in h5 for path in REQUIRED_PATHS):
         return None
 
@@ -169,16 +181,21 @@ def read_handoff_info(h5: h5py.File) -> dict | None:
     info["scatter_xs_shape"] = tuple(xs.shape)
     mat_num = _scalar(h5, "Input/General/MaterialNum")
     info["material_num"] = mat_num
-    if xs.ndim == 3 and mat_num > 0 and xs.shape[2] % mat_num == 0:
-        info["p_order"] = xs.shape[2] // mat_num - 1
-        info["p_moment_num"] = (info["p_order"] + 1) ** 2
-    else:
-        info["p_order"] = None
-        info["p_moment_num"] = None
     if "Input/TransportControls/ScatterDegree" in h5:
         info["declared_p_order"] = _scalar(h5, "Input/TransportControls/ScatterDegree")
     else:
         info["declared_p_order"] = None
+    # Infer P only from independent cross-section material dimensions. Using
+    # MaterialNum here and then deriving a ScatterXS material count from that P
+    # would count the same declaration twice as supposedly independent evidence.
+    p_sources = _p_order_sources(h5, xs, info["declared_p_order"])
+    orders = [order for _name, order in p_sources]
+    info["p_order_sources"] = p_sources
+    info["p_order_consistent"] = (
+        bool(orders) and orders[0] is not None and all(order == orders[0] for order in orders)
+    )
+    info["p_order"] = orders[0] if info["p_order_consistent"] else None
+    info["p_moment_num"] = (info["p_order"] + 1) ** 2 if info["p_order"] is not None else None
 
     mesh_num = [int(value) for value in np.asarray(h5["Geometry/MeshNum"][()]).ravel()]
     info["mesh_num"] = mesh_num
@@ -187,7 +204,7 @@ def read_handoff_info(h5: h5py.File) -> dict | None:
     info["mesh_size_dtype"] = str(mesh_size.dtype)
     info["mesh_size_rank"] = mesh_size.ndim
     info["mesh_size_shape"] = tuple(mesh_size.shape)
-    geometry = _mesh_geometry(mesh_size)
+    geometry = _mesh_geometry(mesh_size, cancel_event)
     info["bounds"] = geometry["bounds"]
     info["x_fastest"] = geometry["x_fastest"]
     info["axis_counts"] = geometry["axis_counts"]
@@ -213,18 +230,22 @@ def read_handoff_info(h5: h5py.File) -> dict | None:
         math.prod(processor_num) if processor_num and all(v > 0 for v in processor_num) else None
     )
 
-    info["material_evidence"] = _material_evidence(h5, mat_num, info["p_order"])
-    info["post_risk_lines"] = _post_risk_lines(h5)
+    info["material_evidence"] = _material_evidence(
+        h5, mat_num, info["declared_p_order"], cancel_event
+    )
+    info["post_risk_lines"] = _post_risk_lines(h5, cancel_event)
+    _check_cancelled(cancel_event)
     return info
 
 
-def _post_risk_lines(h5: h5py.File) -> list[dict]:
+def _post_risk_lines(h5: h5py.File, cancel_event: Event | None = None) -> list[dict]:
     """Return InputFile lines whose second dimension exceeds POST_RISK_COLUMNS."""
     if INPUT_FILE_GROUP not in h5 or not isinstance(h5[INPUT_FILE_GROUP], h5py.Group):
         return []
     group = h5[INPUT_FILE_GROUP]
     lines: list[dict] = []
     for name in group:
+        _check_cancelled(cancel_event)
         try:
             dataset = group.get(name)
             if (
@@ -257,6 +278,28 @@ MATERIAL_SOURCES = (
 MESH_MATERIAL_PATH = "Geometry/MeshMaterial"
 
 
+def _p_order_sources(
+    h5: h5py.File, scatter: h5py.Dataset, declared: int | None
+) -> list[tuple[str, int | None]]:
+    sources = []
+    if declared is not None:
+        sources.append(("ScatterDegree", declared if declared >= 0 else None))
+    counts = {
+        _material_count(h5[path], kind, None)
+        for path, kind in MATERIAL_SOURCES
+        if kind == "last" and path in h5
+    }
+    if counts:
+        order = None
+        if len(counts) == 1:
+            count = next(iter(counts))
+            if count and count > 0 and scatter.ndim == 3 and scatter.shape[-1] % count == 0:
+                candidate = scatter.shape[-1] // count - 1
+                order = candidate if candidate >= 0 else None
+        sources.append(("ScatterXS", order))
+    return sources
+
+
 def _material_count(dataset: h5py.Dataset, kind: str, p_order: int | None) -> int | None:
     """Material count implied by a cross-section dataset's shape."""
     if dataset.ndim == 0:
@@ -269,10 +312,13 @@ def _material_count(dataset: h5py.Dataset, kind: str, p_order: int | None) -> in
     return last
 
 
-def _material_evidence(h5: h5py.File, declared: int, p_order: int | None) -> dict:
+def _material_evidence(
+    h5: h5py.File, declared: int, p_order: int | None, cancel_event: Event | None = None
+) -> dict:
     """Collect the material count each source reports and find disagreements."""
     entries: list[dict] = [{"path": "MaterialNum", "count": declared}]
     for path, kind in MATERIAL_SOURCES:
+        _check_cancelled(cancel_event)
         if path not in h5:
             continue
         count = _material_count(h5[path], kind, p_order)
@@ -284,6 +330,7 @@ def _material_evidence(h5: h5py.File, declared: int, p_order: int | None) -> dic
         try:
             peak = 0
             for start in range(0, mesh.shape[0], _CHUNK_ROWS):
+                _check_cancelled(cancel_event)
                 block = np.asarray(mesh[start : start + _CHUNK_ROWS])
                 if block.size:
                     peak = max(peak, int(block.max()))
@@ -343,9 +390,7 @@ def summary_rows(info: dict | None, file_name: str, file_size: int | None = None
         )
     )
     rows.extend(_sn_order_rows(info))
-    p_note = None if info["p_order"] is None else msg("({0} moments)", info["p_moment_num"])
-    p_value = msg("unknown") if info["p_order"] is None else _number(info["p_order"])
-    rows.append((msg("P order:"), p_value, p_note, None))
+    rows.extend(_p_order_rows(info))
     mesh_num = info["mesh_num"]
     rows.append(
         (msg("Mesh cells:"), _number(mesh_num[3]) if len(mesh_num) > 3 else "?", None, None)
@@ -456,6 +501,26 @@ def _sn_order_rows(info: dict) -> list[tuple]:
         if order is None and raw_counts.get(name) is not None:
             note = msg("(declared {0})", _number(raw_counts[name]))
         rows.append((f"{name}:", value, note, style, True))
+    return rows
+
+
+def _p_order_rows(info: dict) -> list[tuple]:
+    if info["p_order_consistent"]:
+        return [
+            (
+                msg("P order:"),
+                _number(info["p_order"]),
+                msg("({0} moments)", info["p_moment_num"]),
+                None,
+            )
+        ]
+    if not info["p_order_sources"]:
+        return [(msg("P order:"), msg("unknown"), None, None)]
+    rows = [(msg("P order:"), msg("inconsistent"), None, "error")]
+    for name, order in info["p_order_sources"]:
+        rows.append(
+            (f"{name}:", msg("unknown") if order is None else _number(order), None, "error", True)
+        )
     return rows
 
 

@@ -13,7 +13,7 @@ import theme
 from app import App
 from graph_window import GraphWindow
 from i18n import set_language
-from localized_ui import ttk
+from localized_ui import tk, ttk
 
 
 class ThemePreferenceTests(unittest.TestCase):
@@ -103,25 +103,51 @@ class ThemeUiTests(HiddenTkTestCase):
         self.assertEqual(str(panel._info_view._canvas.cget("bg")), dark.surface)
         self.assertEqual(self.app._theme_var.get(), "system")
 
-        bar = next(child for child in root.winfo_children() if child.winfo_class() == "TFrame")
-        buttons = [child for child in bar.winfo_children() if child.winfo_class() == "Menubutton"]
-        self.assertEqual(len(buttons), 5)
-        self.assertEqual([str(button.cget("background")) for button in buttons], [dark.window] * 5)
-        # Tk's Menubutton only posts a menu that is its own descendant.
-        for button in buttons:
-            menu = root.nametowidget(button.cget("menu"))
-            self.assertEqual(menu.winfo_parent(), button._w)
-        file_menu = root.nametowidget(buttons[0].cget("menu"))
+        bar = root.nametowidget(root.cget("menu"))
+        self.assertEqual(bar.winfo_class(), "Menu")
+        self.assertEqual(bar.index("end"), 4)
+        self.assertEqual([bar.type(index) for index in range(5)], ["cascade"] * 5)
+        self.assertFalse(any(w.winfo_class() == "Menubutton" for w in root.winfo_children()))
+        file_menu = root.nametowidget(bar.entrycget(0, "menu"))
         self.assertEqual(str(file_menu.cget("background")), dark.surface)
         self.assertEqual(str(file_menu.cget("foreground")), dark.foreground)
         set_language("zh_CN")
-        self.assertEqual(buttons[0].cget("text"), "文件")
+        self.assertEqual(bar.entrycget(0, "label"), "文件")
         set_language("en")
-        self.assertEqual(buttons[0].cget("text"), "File")
+        self.assertEqual(bar.entrycget(0, "label"), "File")
 
         theme.set_mode("light")
         self.assertEqual(str(root.cget("background")), light.window)
         self.assertEqual(panel._sheet.ops["table_bg"], "#FFFFFF")
+
+    def test_cached_combobox_popdown_repaints_without_changing_selection(self):
+        root = self.app.root
+        if root.tk.call("tk", "windowingsystem") == "aqua":
+            self.skipTest("macOS uses a native combobox popup")
+        theme.set_mode("light")
+        value = tk.StringVar(root, "Linear")
+        combo = ttk.Combobox(root, textvariable=value, values=("Linear", "Log10"))
+        popdown = str(root.tk.call("ttk::combobox::PopdownWindow", str(combo)))
+        root.tk.call("ttk::combobox::ConfigureListbox", str(combo))
+        listbox = popdown + ".f.l"
+        root.tk.call(listbox, "selection", "set", 1)
+        for mode in ("dark", "light", "dark"):
+            theme.set_mode(mode)
+            colors = theme.palette()
+            for option, expected in (
+                ("background", colors.surface),
+                ("foreground", colors.foreground),
+                ("selectbackground", colors.accent),
+                ("selectforeground", colors.accent_foreground),
+            ):
+                self.assertEqual(root.tk.call(listbox, "cget", "-" + option), expected)
+            self.assertEqual(value.get(), "Linear")
+            self.assertEqual(root.tk.call(listbox, "curselection"), (0, 1))
+
+    def test_switching_does_not_create_unused_combobox_popdowns(self):
+        combo = ttk.Combobox(self.app.root, values=("a", "b"))
+        theme.set_mode("dark")
+        self.assertFalse(combo.tk.call("winfo", "exists", str(combo) + ".popdown"))
 
     def test_graph_figure_repaints_with_the_theme(self):
         with patch("theme.detect_system_theme", return_value="light"):
