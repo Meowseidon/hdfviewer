@@ -20,6 +20,7 @@ from hdf_clipboard import ClipboardDataset, ClipboardObject
 from hdf_io import HdfManager
 from i18n import error_text, get_language, msg, set_language, subscribe
 from localized_ui import TitleMixin, filedialog, messagebox, simpledialog, tk, ttk
+from menu_bar import MenuBar
 from repair_window import RepairWindow
 from search import (
     MAX_SEARCH_RESULTS,
@@ -151,7 +152,8 @@ class App:
         self.root.dnd_bind("<<Drop>>", self._on_file_drop)
 
     def _build_menu(self):
-        menubar = tk.Menu(self.root, tearoff=False)
+        menubar = self._menubar = MenuBar(self.root)
+        menubar.pack(fill="x", side="top")
         file_menu = tk.Menu(menubar, tearoff=False)
         file_menu.add_command(label=msg("Open"), accelerator="Ctrl+O", command=self._open_file)
         file_menu.add_command(label=msg("Save"), accelerator="Ctrl+S", command=self._save)
@@ -214,7 +216,6 @@ class App:
                 command=lambda value=mode: self._change_theme(value),
             )
         menubar.add_cascade(label=msg("Appearance"), menu=appearance_menu, underline=0)
-        self.root.configure(menu=menubar)
 
     def _change_language(self, language):
         try:
@@ -232,6 +233,7 @@ class App:
     def _language_changed(self):
         if self.root.winfo_exists():
             self._language_var.set(get_language())
+            self._menubar._refresh()
 
     def _change_theme(self, mode):
         try:
@@ -250,6 +252,7 @@ class App:
     def _theme_changed(self):
         if self.root.winfo_exists() and hasattr(self, "_theme_var"):
             self._theme_var.set(theme.get_mode())
+            self._menubar._refresh()
 
     def _show_association(self):
         try:

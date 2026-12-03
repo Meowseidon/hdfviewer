@@ -103,18 +103,17 @@ class ThemeUiTests(HiddenTkTestCase):
         self.assertEqual(str(panel._info_view._canvas.cget("bg")), dark.surface)
         self.assertEqual(self.app._theme_var.get(), "system")
 
-        bar = root.nametowidget(root.cget("menu"))
-        self.assertEqual(bar.winfo_class(), "Menu")
-        self.assertEqual(bar.index("end"), 4)
-        self.assertEqual([bar.type(index) for index in range(5)], ["cascade"] * 5)
-        self.assertFalse(any(w.winfo_class() == "Menubutton" for w in root.winfo_children()))
-        file_menu = root.nametowidget(bar.entrycget(0, "menu"))
+        bar = self.app._menubar
+        self.assertEqual(str(root.cget("menu")), "")
+        self.assertEqual(len(bar.entries), 5)
+        self.assertEqual(str(bar.cget("bg")), dark.window)
+        file_menu = bar.entries[0][1]
         self.assertEqual(str(file_menu.cget("background")), dark.surface)
         self.assertEqual(str(file_menu.cget("foreground")), dark.foreground)
         set_language("zh_CN")
-        self.assertEqual(bar.entrycget(0, "label"), "文件")
+        self.assertEqual(bar.entries[0][2].cget("text"), "文件")
         set_language("en")
-        self.assertEqual(bar.entrycget(0, "label"), "File")
+        self.assertEqual(bar.entries[0][2].cget("text"), "File")
 
         theme.set_mode("light")
         self.assertEqual(str(root.cget("background")), light.window)
