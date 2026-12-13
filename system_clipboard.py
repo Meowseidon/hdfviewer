@@ -141,6 +141,23 @@ def set_payload(payload: str, widget=None) -> bool:
     return False
 
 
+def set_text(text: str, widget=None) -> bool:
+    """Put ordinary text on the system clipboard so other applications can paste it.
+
+    This replaces any HDF payload previously placed by ``set_payload`` because
+    the OS clipboard holds only one owner's data at a time.
+    """
+    if widget is None:
+        return False
+    try:
+        widget.clipboard_clear()
+        widget.clipboard_append(text)
+        widget.update_idletasks()
+        return True
+    except Exception:
+        return False
+
+
 def get_payload(widget=None) -> str | None:
     """Return our clipboard payload, or None when it is not on the clipboard."""
     if sys.platform == "win32":

@@ -9,6 +9,7 @@ from tkinterdnd2 import TkinterDnD
 
 import clipboard_transport
 import system_clipboard
+import theme
 from association_window import AssociationWindow
 from dataset_statistics import StatisticsCancelled, compute_statistics, validate_statistics_dtype
 from edit_state import EditState
@@ -17,6 +18,7 @@ from hdf_clipboard import ClipboardDataset, ClipboardObject
 from hdf_io import HdfManager
 from i18n import error_text, get_language, msg, set_language, subscribe
 from localized_ui import TitleMixin, filedialog, messagebox, simpledialog, tk, ttk
+from menu_bar import MenuBar
 from repair_window import RepairWindow
 from search import (
     MAX_SEARCH_RESULTS,
@@ -84,6 +86,7 @@ class ViewerRoot(TitleMixin, TkinterDnD.Tk):
 class App:
     def __init__(self):
         self.root = ViewerRoot()
+        theme.init(self.root)
         self.root.title(msg("HDF Viewer/Editor"))
         self.root.geometry("1200x750")
         self.root.minsize(800, 500)
@@ -122,6 +125,7 @@ class App:
         self._save_thread = None
         self._build_menu()
         subscribe(self._language_changed)
+        theme.subscribe_theme(self._theme_changed)
         self._build_main_area()
         self._update_statistics_menu_state()
 
@@ -135,7 +139,8 @@ class App:
         self.root.dnd_bind("<<Drop>>", self._on_file_drop)
 
     def _build_menu(self):
-        menubar = tk.Menu(self.root)
+        menubar = self._menubar = MenuBar(self.root)
+        menubar.pack(fill="x", side="top")
         file_menu = tk.Menu(menubar, tearoff=False)
         file_menu.add_command(label=msg("Open"), accelerator="Ctrl+O", command=self._open_file)
         file_menu.add_command(label=msg("Save"), accelerator="Ctrl+S", command=self._save)
@@ -152,11 +157,11 @@ class App:
         )
         file_menu.add_separator()
         file_menu.add_command(label=msg("Exit"), accelerator="Alt+F4", command=self._on_close)
-        menubar.add_cascade(label=msg("File"), menu=file_menu)
+        menubar.add_cascade(label=msg("File"), menu=file_menu, underline=0)
 
         search_menu = tk.Menu(menubar, tearoff=False)
         search_menu.add_command(label=msg("Find..."), command=self._show_find)
-        menubar.add_cascade(label=msg("Search"), menu=search_menu)
+        menubar.add_cascade(label=msg("Search"), menu=search_menu, underline=0)
 
         self._statistics_menu = tk.Menu(menubar, tearoff=False)
         self._statistics_menu.add_command(
@@ -171,7 +176,8 @@ class App:
         self._statistics_menu.add_separator()
         self._statistics_menu.add_command(label=msg("Graph..."), command=self._show_graph)
         self._graph_menu_index = self._statistics_menu.index("end")
-        menubar.add_cascade(label=msg("Statistics"), menu=self._statistics_menu)
+        menubar.add_cascade(label=msg("Statistics"), menu=self._statistics_menu, underline=1)
+
         language_menu = tk.Menu(menubar, tearoff=False)
         self._language_var = tk.StringVar(self.root, value=get_language())
         for label, language in (("简体中文", "zh_CN"), ("English", "en")):
@@ -181,8 +187,22 @@ class App:
                 value=language,
                 command=lambda code=language: self._change_language(code),
             )
-        menubar.add_cascade(label=msg("Language"), menu=language_menu)
-        self.root.config(menu=menubar)
+        menubar.add_cascade(label=msg("Language"), menu=language_menu, underline=0)
+
+        appearance_menu = tk.Menu(menubar, tearoff=False)
+        self._theme_var = tk.StringVar(self.root, value=theme.get_mode())
+        for label, mode in (
+            ("Follow System", "system"),
+            ("Light", "light"),
+            ("Dark", "dark"),
+        ):
+            appearance_menu.add_radiobutton(
+                label=label,
+                variable=self._theme_var,
+                value=mode,
+                command=lambda value=mode: self._change_theme(value),
+            )
+        menubar.add_cascade(label=msg("Appearance"), menu=appearance_menu, underline=0)
 
     def _change_language(self, language):
         try:
@@ -200,6 +220,26 @@ class App:
     def _language_changed(self):
         if self.root.winfo_exists():
             self._language_var.set(get_language())
+            self._menubar._refresh()
+
+    def _change_theme(self, mode):
+        try:
+            theme.set_mode(mode, persist=True)
+        except OSError as exc:
+            theme.set_mode(mode)
+            messagebox.showerror(
+                msg("Appearance"),
+                msg(
+                    "Appearance changed, but the preference could not be saved:\n{0}",
+                    error_text(exc),
+                ),
+                parent=self.root,
+            )
+
+    def _theme_changed(self):
+        if self.root.winfo_exists() and hasattr(self, "_theme_var"):
+            self._theme_var.set(theme.get_mode())
+            self._menubar._refresh()
 
     def _show_association(self):
         try:
@@ -225,6 +265,7 @@ class App:
             on_new_group=self._new_group,
             on_rename=self._rename_object,
             can_paste=self._has_clipboard,
+            on_copy_path=self._copy_relative_path,
         )
         self.tree_panel.pack(fill="both", expand=True)
         main_pw.add(left_frame, weight=1)
@@ -480,6 +521,17 @@ class App:
             self.status_label.config(text=msg("Deleted {0}: /{1} (unsaved)", kind, path))
         except Exception as exc:
             messagebox.showerror(msg("Delete Error"), error_text(exc), parent=self.root)
+
+    def _copy_relative_path(self, path: str, object_type: str):
+        if getattr(self, "_save_active", False):
+            return
+        relative = path.strip("/")
+        if not relative:
+            return
+        if system_clipboard.set_text(relative, self.root):
+            self.status_label.config(text=msg("Copied relative path: {0}", relative))
+        else:
+            self.status_label.config(text=msg("Could not copy the relative path to the clipboard."))
 
     def _copy_object(self, path: str, object_type: str):
         if getattr(self, "_save_active", False):
