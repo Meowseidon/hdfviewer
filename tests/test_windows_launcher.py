@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import subprocess
@@ -8,7 +9,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from windows_launcher import build_launcher
+from PIL import Image
+
+from windows_launcher import ICON_PATH, build_launcher
+
+
+class ViewerIconTests(unittest.TestCase):
+    def test_explorer_icon_has_small_and_high_dpi_frames(self):
+        with Image.open(ICON_PATH) as icon:
+            self.assertEqual(icon.format, "ICO")
+            for size in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256):
+                with self.subTest(size=size):
+                    self.assertIn((size, size), icon.ico.sizes())
+                    frame = icon.ico.getimage((size, size))
+                    self.assertEqual(frame.getchannel("A").getextrema(), (0, 255))
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows launcher")
@@ -29,6 +43,10 @@ class WindowsLauncherTests(unittest.TestCase):
                 Path(sys.executable).with_name("pythonw.exe"), script, directory / "hdfviewer.exe"
             )
             self.assertTrue(target.is_file())
+            # Count the launcher's embedded icon groups, without shell fallbacks.
+            self.assertEqual(
+                ctypes.windll.shell32.ExtractIconExW(str(target), -1, None, None, 0), 1
+            )
             args = [str(directory / "数据 & sample.HDF"), 'a"b', "C:\\trailing space\\", ""]
             subprocess.run([str(target), *args], cwd=temporary, timeout=10, check=True)
             deadline = time.monotonic() + 10

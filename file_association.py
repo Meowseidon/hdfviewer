@@ -120,16 +120,21 @@ def register_application():
 
     command = launch_command()
     executable = command.split('"')[1]
+    icon = f'"{executable}",0'
     entries = [
         (f"Software\\Classes\\{PROG_ID}", "", "HDF file"),
+        (rf"Software\Classes\{PROG_ID}\DefaultIcon", "", icon),
         (f"Software\\Classes\\{PROG_ID}\\Application", "ApplicationName", APP_NAME),
+        (rf"Software\Classes\{PROG_ID}\Application", "ApplicationIcon", icon),
         (f"Software\\Classes\\{PROG_ID}\\shell\\open\\command", "", command),
         (r"Software\Classes\Applications\hdfviewer.exe", "FriendlyAppName", APP_NAME),
+        (r"Software\Classes\Applications\hdfviewer.exe\DefaultIcon", "", icon),
         (r"Software\Classes\Applications\hdfviewer.exe\shell\open\command", "", command),
         (r"Software\Classes\Applications\hdfviewer.exe\SupportedTypes", EXTENSION, ""),
         (r"Software\Microsoft\Windows\CurrentVersion\App Paths\hdfviewer.exe", "", executable),
         (r"Software\Classes\.hdf\OpenWithProgids", PROG_ID, ""),
         (CAPABILITIES, "ApplicationName", APP_NAME),
+        (CAPABILITIES, "ApplicationIcon", icon),
         (CAPABILITIES, "ApplicationDescription", "Browse and edit HDF5 files"),
         (CAPABILITIES + r"\FileAssociations", EXTENSION, PROG_ID),
         (r"Software\RegisteredApplications", APP_NAME, CAPABILITIES),

@@ -110,6 +110,8 @@ Windows 10/11 要求默认应用切换在系统界面确认，因此此功能不
 
 源码运行时会使用 Windows 自带的 .NET Framework 编译器生成小型启动器 `build\association\hdfviewer.exe`，并将其注册为候选应用。启动器调用当前 Python 环境的 `pythonw.exe` 和本项目的 `main.py`，不打包 Python 或数据依赖；若编译器不可用，会提示使用打包版。打包版直接注册自身的 `hdfviewer.exe`。
 
+将 hdfviewer 设为默认应用后，资源管理器中的 `.hdf` 文件、源码启动器、打包版和查看器窗口共用橙红色 HDF 图标。[图标资源](assets/hdfviewer.ico)包含 16 到 256 像素的 10 个尺寸。16 和 20 像素使用[小尺寸图稿](assets/hdfviewer-small.svg)，其他尺寸使用[标准图稿](assets/hdfviewer.svg)。源码版更新图标后，可再次点击“将 hdfviewer 设为默认…”重建启动器并刷新注册信息。
+
 在候选列表中选择 **hdfviewer**，不要选择 **Python**；直接选择 `pythonw.exe` 会丢失 `main.py` 参数，导致双击 HDF 文件无法启动查看器。若需要浏览 EXE，源码版选择上述 `build\association\hdfviewer.exe`。移动源码目录、虚拟环境或打包后的 EXE 后，需要从新位置重新执行设置操作。注册只针对 `.hdf`（包括 `.HDF`），不改动 `.h5` / `.hdf5`；无需管理员权限。
 
 ## 结构树编辑（新建 / 重命名 / 删除）

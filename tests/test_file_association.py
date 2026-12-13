@@ -192,6 +192,13 @@ class AssociationTests(unittest.TestCase):
             for call in registry.SetValueEx.call_args_list
         }
         self.assertEqual(written[(CAPABILITIES + r"\FileAssociations", ".hdf")], PROG_ID)
+        for key in (
+            (rf"Software\Classes\{PROG_ID}\DefaultIcon", ""),
+            (rf"Software\Classes\{PROG_ID}\Application", "ApplicationIcon"),
+            (r"Software\Classes\Applications\hdfviewer.exe\DefaultIcon", ""),
+            (CAPABILITIES, "ApplicationIcon"),
+        ):
+            self.assertEqual(written[key], '"viewer.exe",0')
         self.assertEqual(written[(r"Software\RegisteredApplications", APP_NAME)], CAPABILITIES)
         self.assertEqual(
             written[(rf"Software\Classes\{PROG_ID}\shell\open\command", "")], '"viewer.exe" "%1"'

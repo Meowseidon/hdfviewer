@@ -12,6 +12,8 @@ from pathlib import Path
 
 from i18n import msg
 
+ICON_PATH = Path(__file__).resolve().parent / "assets" / "hdfviewer.ico"
+
 _SOURCE = r"""
 using System;
 using System.Diagnostics;
@@ -127,6 +129,7 @@ def build_launcher(python, script, target):
                 str(compiler),
                 "/nologo",
                 "/target:winexe",
+                "/win32icon:" + str(ICON_PATH),
                 "/reference:System.Windows.Forms.dll",
                 "/reference:System.Web.Extensions.dll",
                 "/out:" + str(executable),

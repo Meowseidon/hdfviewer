@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[('assets/hdfviewer.ico', 'assets')],
     hiddenimports=[],
     hookspath=[],
     # The application embeds TkAgg; do not auto-select an installed Qt backend.
@@ -24,6 +24,7 @@ exe = EXE(
     a.datas,
     [],
     name='hdfviewer',
+    icon='assets/hdfviewer.ico',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

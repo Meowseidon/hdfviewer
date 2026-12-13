@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>HDF Viewer</title>
+  <path fill="#cf2030" d="M0 8h16v5.5c0 3.3-16 3.3-16 0z"/>
+  <path fill="#ffb026" d="M0 7h16v4.5c0 3.3-16 3.3-16 0z"/>
+  <path fill="#ed4106" d="M0 2h16v8.5c0 3.3-16 3.3-16 0z"/>
+  <ellipse fill="#ffb624" cx="8" cy="2" rx="8" ry="2"/>
+  <path fill="white" fill-rule="evenodd" d="M1 5h1.5v2h1V5H5v6H3.5V8.5h-1V11H1z
+    M6 5h2q2.5 0 2.5 3T8 11H6z M7.5 6.3v3.4H8q1 0 1-1.7T8 6.3z
+    M11.5 5H15v1.4h-2V7.5h2V9h-2v2h-1.5z"/>
+</svg>

@@ -1,3 +1,4 @@
+import sys
 import threading
 from dataclasses import dataclass
 from math import prod
@@ -34,6 +35,7 @@ from search import (
 from statistics_window import StatisticsWindow
 from table_panel import TablePanel
 from tree_panel import TreePanel
+from windows_launcher import ICON_PATH
 
 
 @dataclass
@@ -86,6 +88,8 @@ class ViewerRoot(TitleMixin, TkinterDnD.Tk):
 class App:
     def __init__(self):
         self.root = ViewerRoot()
+        if sys.platform == "win32" and ICON_PATH.is_file():
+            self.root.iconbitmap(default=str(ICON_PATH))
         theme.init(self.root)
         self.root.title(msg("HDF Viewer/Editor"))
         self.root.geometry("1200x750")
