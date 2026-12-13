@@ -1,5 +1,6 @@
 from i18n import msg
 from localized_ui import tk, ttk
+from menu_bar import ContextPopup
 
 
 class TreePanel(ttk.Frame):
@@ -50,6 +51,7 @@ class TreePanel(ttk.Frame):
         self.tree.bind("<Control-V>", self._paste_selected)
         self.tree.bind("<F2>", self._rename_selected)
         self._context_menu = tk.Menu(self, tearoff=False)
+        self._context_popup = ContextPopup(self._context_menu)
         self._copy_index = self._add_menu_command(
             msg("Copy"), accelerator="Ctrl+C", command=self._copy_selected
         )

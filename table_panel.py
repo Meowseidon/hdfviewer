@@ -8,6 +8,7 @@ import tksheet
 from dataset_statistics import STATISTICS_HIGHLIGHT_KINDS, statistics_mask
 from i18n import error_text, msg, render, subscribe
 from localized_ui import messagebox, ttk
+from menu_bar import ContextPopup
 from page_controls import PageControls
 from theme import apply_to_sheet, palette, subscribe_theme
 from virtual_scroll import VirtualScroll
@@ -137,6 +138,14 @@ class TablePanel(ttk.Frame):
         if palette().dark:
             apply_to_sheet(self._sheet)
         self._sheet.enable_bindings("all")
+        table = self._sheet.MT
+        for menu in (
+            table.rc_popup_menu,
+            table.empty_rc_popup_menu,
+            table.CH.ch_rc_popup_menu,
+            table.RI.ri_rc_popup_menu,
+        ):
+            ContextPopup(menu)
         self._sheet.bind("<<SheetModified>>", self._on_sheet_modified)
         self._sheet.extra_bindings("begin_delete_columns", self._prepare_column_deletion)
         self._sheet.extra_bindings("begin_delete_rows", lambda e: self._prepare_structure_edit(0))

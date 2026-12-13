@@ -5,13 +5,225 @@ popups with Tk widgets so Windows' native popup loop cannot swallow lateral
 navigation between detached menu buttons.
 """
 
+import ctypes
 import tkinter as tk
+from ctypes import wintypes
 
 from i18n import render, subscribe
 from theme import palette, subscribe_theme
 
 
-class MenuBar(tk.Frame):
+class _PopupMixin:
+    """Render menu entries as flat labels, including disabled text and shortcuts."""
+
+    popup = None
+
+    def _show_popup(self, menu):
+        if self.popup is None:
+            self.previous_focus = self.root.focus_get()
+            self.popup = tk.Toplevel(self.root)
+            self.popup.withdraw()
+            self.popup.overrideredirect(True)
+            self.popup.transient(self.root)
+            self.popup.bind("<KeyPress>", self._navigate)
+            self.popup.bind("<Button-1>", self._outside_click)
+            self.popup.bind("<Button-3>", self._outside_click)
+            self.popup.bind("<FocusOut>", self._focus_out)
+        self._menu = menu
+        self.active = None
+        self._render_popup()
+        self.popup.deiconify()
+        self.popup.lift()
+        self.popup.grab_set()
+        self.popup.focus_set()
+
+    def _render_popup(self):
+        colors = palette()
+        popup = self.popup
+        for child in popup.winfo_children():
+            child.destroy()
+        popup.configure(bg=colors.border, padx=1, pady=1)
+        self.items = {}
+        menu = self._menu
+        end = menu.index("end")
+        for index in range(0 if not menu.cget("tearoff") else 1, end + 1 if end is not None else 0):
+            if menu.type(index) == "separator":
+                divider = tk.Frame(popup, bg=colors.surface)
+                divider.pack(fill="x")
+                tk.Frame(divider, height=1, bg=colors.border).pack(fill="x", pady=3)
+                continue
+            disabled = str(menu.entrycget(index, "state")) == "disabled"
+            marker = ""
+            if menu.type(index) in ("radiobutton", "checkbutton"):
+                value = str(menu.getvar(str(menu.entrycget(index, "variable"))))
+                selected = menu.entrycget(
+                    index, "value" if menu.type(index) == "radiobutton" else "onvalue"
+                )
+                marker = "●" if value == str(selected) else ""
+            row = tk.Frame(popup, bg=colors.surface)
+            row.pack(fill="x")
+            widgets = [
+                tk.Label(row, font="TkMenuFont", text=marker, width=2),
+                tk.Label(
+                    row,
+                    text=menu.entrycget(index, "label"),
+                    anchor="w",
+                    font="TkMenuFont",
+                ),
+                tk.Label(
+                    row,
+                    font="TkMenuFont",
+                    text=menu.entrycget(index, "accelerator"),
+                    anchor="e",
+                    padx=18,
+                ),
+            ]
+            widgets[0].pack(side="left")
+            widgets[2].pack(side="right")
+            widgets[1].pack(side="left", fill="x", expand=True)
+            self.items[index] = (row, widgets, disabled)
+            for widget in (row, *widgets):
+                widget.bind("<Enter>", lambda e, i=index: self._activate(i))
+                widget.bind("<Button-1>", lambda e, i=index: self._invoke(i))
+        self._paint_items()
+        popup.update_idletasks()
+        self._place_popup()
+
+    def _paint_items(self):
+        colors = palette()
+        for index, (row, widgets, disabled) in self.items.items():
+            bg = colors.selection_bg if index == self.active and not disabled else colors.surface
+            row.configure(bg=bg)
+            for widget in widgets:
+                widget.configure(bg=bg, fg=colors.muted if disabled else colors.foreground, pady=4)
+
+    def _activate(self, index):
+        target = None if self.items[index][2] else index
+        if target != self.active:
+            self.active = target
+            self._paint_items()
+
+    def _move(self, step):
+        enabled = [index for index, item in self.items.items() if not item[2]]
+        if enabled:
+            offset = (
+                enabled.index(self.active) if self.active in enabled else (-1 if step > 0 else 0)
+            )
+            self._activate(enabled[(offset + step) % len(enabled)])
+
+    def _navigate(self, event):
+        key = event.keysym
+        if key in ("Up", "Down"):
+            self._move(1 if key == "Down" else -1)
+        elif key in ("Return", "space") and self.active is not None:
+            self._invoke(self.active)
+        elif key in ("Escape", "F10", "Alt_L", "Alt_R"):
+            self.close()
+        elif key in ("Home", "End"):
+            self.active = None
+            self._move(1 if key == "Home" else -1)
+        return "break"
+
+    def _invoke(self, index):
+        menu = self._menu
+        disabled = str(menu.entrycget(index, "state")) == "disabled"
+        if not disabled:
+            self.close()
+            menu.invoke(index)
+        return "break"
+
+    def _focus_out(self, _event):
+        if self.popup is not None:
+            focus = self.root.focus_get()
+            if focus is None or focus.winfo_toplevel() is not self.popup:
+                self.close(restore_focus=False)
+
+    def close(self, *, restore_focus=True):
+        popup, self.popup = self.popup, None
+        self.active = None
+        self.items = {}
+        if popup is not None:
+            popup.grab_release()
+        # On Windows destroying the focused popup first can deactivate the
+        # application, leaving subsequent context menus without keyboard input.
+        if restore_focus:
+            target = self.previous_focus
+            if target is None or not target.winfo_exists():
+                target = self.root
+            target.focus_set()
+        if popup is not None:
+            popup.destroy()
+        self.previous_focus = None
+
+
+def _work_area(root, x, y):
+    """Use the pointer's monitor, including monitors left of the primary display."""
+    if root.tk.call("tk", "windowingsystem") == "win32":
+
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [
+                ("size", wintypes.DWORD),
+                ("monitor", wintypes.RECT),
+                ("work", wintypes.RECT),
+                ("flags", wintypes.DWORD),
+            ]
+
+        user = ctypes.WinDLL("user32")
+        monitor_at = user.MonitorFromPoint
+        monitor_at.argtypes = (wintypes.POINT, wintypes.DWORD)
+        monitor_at.restype = wintypes.HANDLE
+        info = MonitorInfo()
+        info.size = ctypes.sizeof(info)
+        monitor = monitor_at(wintypes.POINT(x, y), 2)
+        if monitor and user.GetMonitorInfoW(wintypes.HANDLE(monitor), ctypes.byref(info)):
+            area = info.work
+            return area.left, area.top, area.right, area.bottom
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
+class ContextPopup(_PopupMixin):
+    """Keep the existing Tk menu model and only change its dark presentation."""
+
+    def __init__(self, menu):
+        self.root = menu.master.winfo_toplevel()
+        self._menu = menu
+        self._native_popup = menu.tk_popup
+        # tksheet builds the entries immediately before calling tk_popup.
+        # Only adapt this instance so its commands and state stay with the owner.
+        menu.tk_popup = self.post
+        subscribe_theme(self._dismiss)
+        subscribe(self._dismiss)
+
+    def post(self, x, y, entry=""):
+        self._dismiss()
+        if not palette().dark:
+            return self._native_popup(x, y, entry)
+        if self._menu.index("end") is None:
+            return
+        self._point = x, y
+        self._show_popup(self._menu)
+
+    def _place_popup(self):
+        x, y = self._point
+        left, top, right, bottom = _work_area(self.root, x, y)
+        width, height = self.popup.winfo_reqwidth(), self.popup.winfo_reqheight()
+        if y + height > bottom:
+            y -= height
+        x = max(left, min(x, right - width))
+        y = max(top, min(y, bottom - height))
+        self.popup.geometry(f"+{x}+{y}")
+
+    def _outside_click(self, event):
+        if event.widget is self.popup:
+            self.close()
+        return "break"
+
+    def _dismiss(self):
+        if self.popup is not None:
+            self.close()
+
+
+class MenuBar(_PopupMixin, tk.Frame):
     def __init__(self, root):
         super().__init__(root, borderwidth=0)
         self.root = root
@@ -98,67 +310,14 @@ class MenuBar(tk.Frame):
             self.open(index)
 
     def open(self, index):
-        if self.popup is None:
-            self.previous_focus = self.root.focus_get()
-            self.popup = tk.Toplevel(self.root)
-            self.popup.withdraw()
-            self.popup.overrideredirect(True)
-            self.popup.transient(self.root)
-            self.popup.bind("<KeyPress>", self._navigate)
-            self.popup.bind("<Button-1>", self._outside_click)
-            self.popup.bind("<Motion>", self._motion)
-            self.popup.bind("<FocusOut>", self._focus_out)
         self.current = index
-        self.active = None
-        self._render_popup()
-        self.popup.deiconify()
-        self.popup.lift()
-        self.popup.grab_set()
-        self.popup.focus_set()
+        self._show_popup(self.entries[index][1])
+        self.popup.bind("<Motion>", self._motion)
         self._move(1)
         self._refresh_buttons()
 
-    def _render_popup(self):
-        colors = palette()
+    def _place_popup(self):
         popup = self.popup
-        for child in popup.winfo_children():
-            child.destroy()
-        popup.configure(bg=colors.border, padx=1, pady=1)
-        self.items = {}
-        menu = self.entries[self.current][1]
-        end = menu.index("end")
-        for index in range(0 if not menu.cget("tearoff") else 1, end + 1 if end is not None else 0):
-            if menu.type(index) == "separator":
-                tk.Frame(popup, height=1, bg=colors.border).pack(fill="x", pady=3)
-                continue
-            disabled = str(menu.entrycget(index, "state")) == "disabled"
-            marker = ""
-            if menu.type(index) in ("radiobutton", "checkbutton"):
-                value = str(menu.getvar(str(menu.entrycget(index, "variable"))))
-                selected = menu.entrycget(
-                    index, "value" if menu.type(index) == "radiobutton" else "onvalue"
-                )
-                marker = "●" if value == str(selected) else ""
-            row = tk.Frame(popup, bg=colors.surface)
-            row.pack(fill="x")
-            widgets = [
-                tk.Label(row, text=marker, width=2),
-                tk.Label(
-                    row,
-                    text=render(menu._labels.get(index, menu.entrycget(index, "label"))),
-                    anchor="w",
-                ),
-                tk.Label(row, text=menu.entrycget(index, "accelerator"), anchor="e", padx=18),
-            ]
-            widgets[0].pack(side="left")
-            widgets[2].pack(side="right")
-            widgets[1].pack(side="left", fill="x", expand=True)
-            self.items[index] = (row, widgets, disabled)
-            for widget in (row, *widgets):
-                widget.bind("<Enter>", lambda e, i=index: self._activate(i))
-                widget.bind("<Button-1>", lambda e, i=index: self._invoke(i))
-        self._paint_items()
-        popup.update_idletasks()
         button = self.entries[self.current][2]
         x = min(button.winfo_rootx(), popup.winfo_screenwidth() - popup.winfo_reqwidth())
         y = button.winfo_rooty() + button.winfo_height()
@@ -169,50 +328,12 @@ class MenuBar(tk.Frame):
         for index, (_label, _menu, button, _underline) in enumerate(self.entries):
             button.configure(bg=colors.selection_bg if index == self.current else colors.window)
 
-    def _paint_items(self):
-        colors = palette()
-        for index, (row, widgets, disabled) in self.items.items():
-            bg = colors.selection_bg if index == self.active and not disabled else colors.surface
-            row.configure(bg=bg)
-            for widget in widgets:
-                widget.configure(bg=bg, fg=colors.muted if disabled else colors.foreground, pady=3)
-
-    def _activate(self, index):
-        if not self.items[index][2]:
-            self.active = index
-            self._paint_items()
-
-    def _move(self, step):
-        enabled = [index for index, item in self.items.items() if not item[2]]
-        if enabled:
-            offset = (
-                enabled.index(self.active) if self.active in enabled else (-1 if step > 0 else 0)
-            )
-            self._activate(enabled[(offset + step) % len(enabled)])
-
     def _navigate(self, event):
-        key = event.keysym
         self._alt_only = False
-        if key in ("Left", "Right"):
-            self.open((self.current + (1 if key == "Right" else -1)) % len(self.entries))
-        elif key in ("Up", "Down"):
-            self._move(1 if key == "Down" else -1)
-        elif key in ("Return", "space") and self.active is not None:
-            self._invoke(self.active)
-        elif key in ("Escape", "F10", "Alt_L", "Alt_R"):
-            self.close()
-        elif key in ("Home", "End"):
-            self.active = None
-            self._move(1 if key == "Home" else -1)
-        return "break"
-
-    def _invoke(self, index):
-        menu = self.entries[self.current][1]
-        disabled = str(menu.entrycget(index, "state")) == "disabled"
-        if not disabled:
-            self.close()
-            menu.invoke(index)
-        return "break"
+        if event.keysym in ("Left", "Right"):
+            self.open((self.current + (1 if event.keysym == "Right" else -1)) % len(self.entries))
+            return "break"
+        return super()._navigate(event)
 
     def _button_at(self, event):
         for index, (_label, _menu, button, _underline) in enumerate(self.entries):
@@ -237,22 +358,7 @@ class MenuBar(tk.Frame):
             self.close()
         return "break"
 
-    def _focus_out(self, _event):
-        if self.popup is not None:
-            focus = self.root.focus_get()
-            if focus is None or focus.winfo_toplevel() is not self.popup:
-                self.close(restore_focus=False)
-
     def close(self, *, restore_focus=True):
-        popup, self.popup = self.popup, None
-        self.current = self.active = None
-        if popup is not None:
-            popup.grab_release()
-            popup.destroy()
-        if restore_focus:
-            target = self.previous_focus
-            if target is None or not target.winfo_exists():
-                target = self.root
-            target.focus_set()
-        self.previous_focus = None
+        self.current = None
+        super().close(restore_focus=restore_focus)
         self._refresh_buttons()

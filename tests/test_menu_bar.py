@@ -29,6 +29,92 @@ class MenuBarTests(HiddenTkTestCase):
     def key(self, key):
         self.assertEqual(self.bar._navigate(SimpleNamespace(keysym=key)), "break")
 
+    def test_dark_tree_popup_uses_flat_labels_and_skips_disabled_commands(self):
+        theme.set_mode("dark")
+        set_language("zh_CN")
+        panel = self.app.tree_panel
+        popup = panel._context_popup
+        tree = panel.tree
+        node = tree.insert("", "end", text="data", tags=("data", "dataset"))
+        calls = []
+        panel._on_copy_path = lambda *args: calls.append(args)
+        with (
+            patch.object(tree, "identify_row", return_value=node),
+            patch.object(panel, "_can_paste", return_value=False),
+            patch.object(popup, "_native_popup") as native,
+        ):
+            panel._show_context_menu(SimpleNamespace(y=1, x_root=10, y_root=10))
+        native.assert_not_called()
+        self.assertIs(self.app.root.grab_current(), popup.popup)
+        self.assertEqual(str(popup.popup.cget("bg")), theme.palette().border)
+        _, (_, label, shortcut), disabled = popup.items[panel._copy_path_index]
+        self.assertFalse(disabled)
+        self.assertEqual(label.cget("text"), "复制相对路径")
+        self.assertEqual(shortcut.cget("text"), "Ctrl+Shift+C")
+        for widget in (label, shortcut):
+            self.assertEqual(str(widget.cget("fg")), theme.palette().foreground)
+            self.assertEqual(str(widget.cget("bg")), theme.palette().surface)
+        _, widgets, disabled = popup.items[panel._paste_index]
+        self.assertTrue(disabled)
+        for widget in widgets:
+            self.assertEqual(str(widget.cget("fg")), theme.palette().muted)
+            self.assertEqual(str(widget.cget("state")), "normal")
+        popup._invoke(panel._paste_index)
+        self.assertIsNotNone(popup.popup)
+        popup._activate(panel._copy_path_index)
+        popup._navigate(SimpleNamespace(keysym="Down"))
+        self.assertEqual(popup.active, panel._new_group_index)
+        popup._navigate(SimpleNamespace(keysym="Up"))
+        popup._navigate(SimpleNamespace(keysym="Return"))
+        self.assertEqual(calls, [("data", "dataset")])
+        self.assertIsNone(self.app.root.grab_current())
+
+    def test_context_popup_placement_dismissal_and_native_light_menu(self):
+        theme.set_mode("dark")
+        panel = self.app.tree_panel
+        popup = panel._context_popup
+        with patch("menu_bar._work_area", return_value=(-800, 0, 0, 600)):
+            panel._context_menu.tk_popup(-5, 590)
+        window = popup.popup
+        self.assertTrue(
+            window.geometry().endswith(
+                f"+{-window.winfo_reqwidth()}+{590 - window.winfo_reqheight()}"
+            )
+        )
+        with patch.object(self.app.root, "focus_set") as restore:
+            restore.side_effect = lambda: self.assertTrue(window.winfo_exists())
+            popup._navigate(SimpleNamespace(keysym="Escape"))
+            restore.assert_called_once()
+        self.assertIsNone(popup.popup)
+        panel._context_menu.tk_popup(20, 20)
+        popup._outside_click(SimpleNamespace(widget=popup.popup))
+        self.assertIsNone(popup.popup)
+        panel._context_menu.tk_popup(20, 20)
+        theme.set_mode("light")
+        self.assertIsNone(self.app.root.grab_current())
+        with patch.object(popup, "_native_popup") as native:
+            panel._context_menu.tk_popup(23, 45)
+            native.assert_called_once_with(23, 45, "")
+
+    def test_sheet_context_menus_read_current_entries_after_rebuild(self):
+        theme.set_mode("dark")
+        table = self.app.table_panel._sheet.MT
+        for menu in (
+            table.rc_popup_menu,
+            table.CH.ch_rc_popup_menu,
+            table.RI.ri_rc_popup_menu,
+            table.empty_rc_popup_menu,
+        ):
+            calls = []
+            for text in ("First", "Second"):
+                menu.delete(0, "end")
+                menu.add_command(label=text, command=lambda t=text: calls.append(t))
+                menu.tk_popup(15, 25)
+                popup = menu.tk_popup.__self__
+                self.assertEqual(popup.items[0][1][1].cget("text"), text)
+                popup._invoke(0)
+            self.assertEqual(calls, ["First", "Second"])
+
     def test_f10_arrows_skip_disabled_items_wrap_and_escape_restores_focus(self):
         entry = tk.Entry(self.app.root)
         with (
